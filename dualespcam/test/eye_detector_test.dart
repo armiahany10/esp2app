@@ -5,26 +5,35 @@ import 'package:dualespcam/services/eye_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
-EyeGestureDetector _makeDetector(DateTime Function() clock) {
+EyeGestureDetector _makeDetector(
+  DateTime Function() clock, {
+  bool requireOpenToArm = false,
+}) {
   return EyeGestureDetector(
     longCloseDuration: AppConfig.longCloseDuration,
     shortCloseMin: AppConfig.shortCloseMinDuration,
     closedConfirmDuration: AppConfig.closedConfirmDuration,
     openConfirmDuration: AppConfig.openConfirmDuration,
     maxFrameStep: AppConfig.maxGestureFrameStep,
+    requireOpenToArm: requireOpenToArm,
     clock: clock,
   );
 }
 
 void main() {
   group('OCEC EyeDetector preprocessing & classification', () {
-    test('preprocessToNchw rotates 90 deg CW and packs NCHW RGB [0..1]', () {
-      // Create a 24x40 image with top half red (255, 0, 0) and bottom half blue (0, 0, 255).
-      // Rotating 90 deg CW turns it into 40x24 with right half red and left half blue.
-      final src = img.Image(width: 24, height: 40);
+    test('preprocessToNchw rotates 90 deg CW, center-crops 5:3, and computes luma stats', () {
+      // Create a 48x40 (W x H) image.
+      // Rotating 90 deg CW produces 40x48; center-cropping to 5:3 (40x24) removes
+      // the outer bands (x < 12 and x >= 36 in the source) painted green.
+      // Inside the kept band (12 <= x < 36), top half (y < 20) is red and bottom
+      // half (y >= 20) is blue -> after 90 deg CW, right half is red and left half is blue.
+      final src = img.Image(width: 48, height: 40);
       for (int y = 0; y < 40; y++) {
-        for (int x = 0; x < 24; x++) {
-          if (y < 20) {
+        for (int x = 0; x < 48; x++) {
+          if (x < 12 || x >= 36) {
+            src.setPixelRgb(x, y, 0, 255, 0);
+          } else if (y < 20) {
             src.setPixelRgb(x, y, 255, 0, 0);
           } else {
             src.setPixelRgb(x, y, 0, 0, 255);
@@ -44,16 +53,67 @@ void main() {
       expect(pre!.tensor.length, 3 * planeSize);
       expect(pre.meanLuma, greaterThan(15.0));
       expect(pre.meanLuma, lessThan(240.0));
+      expect(pre.stdLuma, greaterThan(8.0));
+      expect(pre.meanGrad, greaterThan(0.0));
 
-      // Top-left (x=2, y=12) was bottom half -> Blue
+      // Top-left (x=2, y=12) was bottom half -> Blue (no green from cropped edges)
       const leftIdx = 12 * EyeDetector.inputWidth + 2;
       expect(pre.tensor[leftIdx], lessThan(0.15)); // R
+      expect(pre.tensor[planeSize + leftIdx], lessThan(0.15)); // G
       expect(pre.tensor[2 * planeSize + leftIdx], greaterThan(0.85)); // B
 
-      // Top-right (x=37, y=12) was top half -> Red
+      // Top-right (x=37, y=12) was top half -> Red (no green from cropped edges)
       const rightIdx = 12 * EyeDetector.inputWidth + 37;
       expect(pre.tensor[rightIdx], greaterThan(0.85)); // R
+      expect(pre.tensor[planeSize + rightIdx], lessThan(0.15)); // G
       expect(pre.tensor[2 * planeSize + rightIdx], lessThan(0.15)); // B
+    });
+
+    test('isPlausibleEyeFrame rejects flat ceiling/wall frames and accepts eye texture', () {
+      // Smooth ceiling gradient like the video (meanGrad ~ 2.2)
+      expect(
+        EyeDetector.isPlausibleEyeFrame(
+          meanLuma: 165.0,
+          stdLuma: 25.0,
+          meanGrad: 2.2,
+        ),
+        isFalse,
+      );
+      // Uniform flat frame
+      expect(
+        EyeDetector.isPlausibleEyeFrame(
+          meanLuma: 140.0,
+          stdLuma: 0.5,
+          meanGrad: 0.1,
+        ),
+        isFalse,
+      );
+      // Pitch black / blown-out white
+      expect(
+        EyeDetector.isPlausibleEyeFrame(
+          meanLuma: 4.0,
+          stdLuma: 15.0,
+          meanGrad: 8.0,
+        ),
+        isFalse,
+      );
+      expect(
+        EyeDetector.isPlausibleEyeFrame(
+          meanLuma: 248.0,
+          stdLuma: 15.0,
+          meanGrad: 8.0,
+        ),
+        isFalse,
+      );
+      // Plausible textured eye frame
+      expect(
+        EyeDetector.isPlausibleEyeFrame(
+          meanLuma: 120.0,
+          stdLuma: 35.0,
+          meanGrad: 10.0,
+        ),
+        isTrue,
+      );
     });
 
     test('classifyProbOpen EMA smoothing + hysteresis absorbs 1-frame noise spikes', () {
@@ -243,6 +303,78 @@ void main() {
       final openDone = gestures.update(EyeState.open);
       expect(openDone.waitingForReopen, isFalse);
       expect(openDone.holdProgress, 0.0);
+      expect(gestures.isClosed, isFalse);
+    });
+
+    test('requireOpenToArm ignores closed frames until open eye is confirmed', () {
+      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
+      final gestures = _makeDetector(() => now, requireOpenToArm: true);
+      expect(gestures.isArmed, isFalse);
+
+      for (int i = 0; i < 40; i++) {
+        final upd = gestures.update(EyeState.closed);
+        expect(upd.gesture, isNull);
+        expect(upd.isArmed, isFalse);
+        expect(upd.holdProgress, 0.0);
+        expect(upd.closedDuration, Duration.zero);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+
+      // Confirm open eye for >= 350ms to arm
+      expect(gestures.update(EyeState.open).isArmed, isFalse);
+      now = now.add(const Duration(milliseconds: 200));
+      expect(gestures.update(EyeState.open).isArmed, isFalse);
+      now = now.add(const Duration(milliseconds: 200));
+      final armedUpd = gestures.update(EyeState.open);
+      expect(armedUpd.isArmed, isTrue);
+      expect(gestures.isArmed, isTrue);
+
+      // Now a 3.0s closed hold triggers longClose normally
+      for (int i = 0; i < 30; i++) {
+        expect(gestures.update(EyeState.closed).gesture, isNull);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+      expect(gestures.update(EyeState.closed).gesture, EyeGesture.longClose);
+    });
+
+    test('EyeState.unknown mid-hold cancels hold without emitting shortClose', () {
+      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
+      final gestures = _makeDetector(() => now);
+
+      // Hold closed for 1.5s (>= shortCloseMin)
+      for (int i = 0; i < 16; i++) {
+        expect(gestures.update(EyeState.closed).gesture, isNull);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+
+      // Lose eye tracking (EyeState.unknown) for >= 350ms -> must NOT skip
+      expect(gestures.update(EyeState.unknown).gesture, isNull);
+      now = now.add(const Duration(milliseconds: 200));
+      expect(gestures.update(EyeState.unknown).gesture, isNull);
+      now = now.add(const Duration(milliseconds: 200));
+      final cancelled = gestures.update(EyeState.unknown);
+      expect(cancelled.gesture, isNull);
+      expect(cancelled.isCurrentlyClosed, isFalse);
+      expect(cancelled.closedDuration, Duration.zero);
+    });
+
+    test('EyeState.unknown clears waitingForReopen without emitting gesture', () {
+      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
+      final gestures = _makeDetector(() => now);
+
+      for (int i = 0; i < 31; i++) {
+        gestures.update(EyeState.closed);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+      expect(gestures.isClosed, isTrue);
+
+      expect(gestures.update(EyeState.unknown).waitingForReopen, isTrue);
+      now = now.add(const Duration(milliseconds: 200));
+      expect(gestures.update(EyeState.unknown).waitingForReopen, isTrue);
+      now = now.add(const Duration(milliseconds: 200));
+      final cleared = gestures.update(EyeState.unknown);
+      expect(cleared.waitingForReopen, isFalse);
+      expect(cleared.gesture, isNull);
       expect(gestures.isClosed, isFalse);
     });
   });

@@ -161,6 +161,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 holdProgress: _controller.holdProgress,
                                 closedDuration: _controller.closedDuration,
                                 waitingForReopen: _controller.waitingForReopen,
+                                isArmed: _controller.isGestureArmed,
                                 phase: _controller.phase,
                               ),
                             ],

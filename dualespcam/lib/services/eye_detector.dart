@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
@@ -28,8 +29,11 @@ class _PreprocessWorker {
   SendPort? _workerPort;
   ReceivePort? _receivePort;
   Completer<void>? _readyCompleter;
-  final Map<int, Completer<({Float32List tensor, double meanLuma})?>> _pending =
-      {};
+  final Map<
+      int,
+      Completer<
+          ({Float32List tensor, double meanLuma, double stdLuma, double meanGrad})?>
+  > _pending = {};
   int _nextId = 0;
   bool _closed = false;
 
@@ -52,15 +56,20 @@ class _PreprocessWorker {
         if (!ready.isCompleted) ready.complete();
         return;
       }
-      if (message is (int, TransferableTypedData?, double)) {
-        final (id, tensorData, meanLuma) = message;
+      if (message is (int, TransferableTypedData?, double, double, double)) {
+        final (id, tensorData, meanLuma, stdLuma, meanGrad) = message;
         final completer = _pending.remove(id);
         if (completer == null || completer.isCompleted) return;
         if (tensorData == null) {
           completer.complete(null);
         } else {
           final tensor = tensorData.materialize().asFloat32List();
-          completer.complete((tensor: tensor, meanLuma: meanLuma));
+          completer.complete((
+            tensor: tensor,
+            meanLuma: meanLuma,
+            stdLuma: stdLuma,
+            meanGrad: meanGrad,
+          ));
         }
       }
     });
@@ -75,7 +84,8 @@ class _PreprocessWorker {
     }
   }
 
-  Future<({Float32List tensor, double meanLuma})?> process(
+  Future<({Float32List tensor, double meanLuma, double stdLuma, double meanGrad})?>
+      process(
     Uint8List jpegBytes,
     int rotationDegrees,
   ) async {
@@ -83,8 +93,8 @@ class _PreprocessWorker {
     if (_closed || port == null) return null;
 
     final id = _nextId++;
-    final completer =
-        Completer<({Float32List tensor, double meanLuma})?>();
+    final completer = Completer<
+        ({Float32List tensor, double meanLuma, double stdLuma, double meanGrad})?>();
     _pending[id] = completer;
 
     port.send((
@@ -113,12 +123,14 @@ class _PreprocessWorker {
           rotationDegrees: rotationDegrees,
         );
         if (result == null) {
-          mainPort.send((id, null, 0.0));
+          mainPort.send((id, null, 0.0, 0.0, 0.0));
         } else {
           mainPort.send((
             id,
             TransferableTypedData.fromList([result.tensor]),
             result.meanLuma,
+            result.stdLuma,
+            result.meanGrad,
           ));
         }
       }
@@ -221,9 +233,16 @@ class EyeDetector {
     _wasClosed = false;
   }
 
-  /// Decodes a JPEG frame, rotates it clockwise by [rotationDegrees], resizes to
-  /// 40x24 (W x H), and packs RGB pixels into an NCHW `[1, 3, 24, 40]` float32 tensor.
-  static ({Float32List tensor, double meanLuma})? preprocessToNchw(
+  /// Decodes a JPEG frame, rotates it clockwise by [rotationDegrees], center-crops
+  /// to the 5:3 (40x24) aspect ratio to avoid distortion, resizes to 40x24 (W x H),
+  /// and packs RGB pixels into an NCHW `[1, 3, 24, 40]` float32 tensor along with
+  /// luma statistics used to filter out featureless non-eye frames.
+  static ({
+    Float32List tensor,
+    double meanLuma,
+    double stdLuma,
+    double meanGrad,
+  })? preprocessToNchw(
     Uint8List jpegBytes, {
     int rotationDegrees = AppConfig.defaultEyeRotationDegrees,
   }) {
@@ -235,11 +254,39 @@ class EyeDetector {
         ? decoded
         : img.copyRotate(decoded, angle: rot);
 
-    final resized = (oriented.width == inputWidth &&
-            oriented.height == inputHeight)
+    const targetAspect = inputWidth / inputHeight;
+    final srcW = oriented.width;
+    final srcH = oriented.height;
+    if (srcW <= 0 || srcH <= 0) return null;
+
+    final srcAspect = srcW / srcH;
+    int cropX = 0;
+    int cropY = 0;
+    int cropW = srcW;
+    int cropH = srcH;
+    if (srcAspect > targetAspect) {
+      cropW = (srcH * targetAspect).round().clamp(1, srcW);
+      cropX = (srcW - cropW) ~/ 2;
+    } else if (srcAspect < targetAspect) {
+      cropH = (srcW / targetAspect).round().clamp(1, srcH);
+      cropY = (srcH - cropH) ~/ 2;
+    }
+
+    final cropped = (cropW == srcW && cropH == srcH)
         ? oriented
-        : img.copyResize(
+        : img.copyCrop(
             oriented,
+            x: cropX,
+            y: cropY,
+            width: cropW,
+            height: cropH,
+          );
+
+    final resized = (cropped.width == inputWidth &&
+            cropped.height == inputHeight)
+        ? cropped
+        : img.copyResize(
+            cropped,
             width: inputWidth,
             height: inputHeight,
             interpolation: img.Interpolation.linear,
@@ -247,6 +294,7 @@ class EyeDetector {
 
     const planeSize = inputWidth * inputHeight;
     final buffer = Float32List(3 * planeSize);
+    final luma = Float32List(planeSize);
     double sumLuma = 0.0;
 
     for (int y = 0; y < inputHeight; y++) {
@@ -261,11 +309,63 @@ class EyeDetector {
         buffer[planeSize + offset] = (g / 255.0).clamp(0.0, 1.0);
         buffer[2 * planeSize + offset] = (b / 255.0).clamp(0.0, 1.0);
 
-        sumLuma += 0.299 * r + 0.587 * g + 0.114 * b;
+        final lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        luma[offset] = lum;
+        sumLuma += lum;
       }
     }
 
-    return (tensor: buffer, meanLuma: sumLuma / planeSize);
+    final meanLuma = sumLuma / planeSize;
+    double sumSq = 0.0;
+    for (int i = 0; i < planeSize; i++) {
+      final diff = luma[i] - meanLuma;
+      sumSq += diff * diff;
+    }
+    final stdLuma = math.sqrt(sumSq / planeSize);
+
+    double sumGx = 0.0;
+    for (int y = 0; y < inputHeight; y++) {
+      final rowOffset = y * inputWidth;
+      for (int x = 1; x < inputWidth; x++) {
+        sumGx += (luma[rowOffset + x] - luma[rowOffset + x - 1]).abs();
+      }
+    }
+    double sumGy = 0.0;
+    for (int y = 1; y < inputHeight; y++) {
+      final rowOffset = y * inputWidth;
+      final prevRowOffset = (y - 1) * inputWidth;
+      for (int x = 0; x < inputWidth; x++) {
+        sumGy += (luma[rowOffset + x] - luma[prevRowOffset + x]).abs();
+      }
+    }
+    final meanGx = sumGx / (inputHeight * (inputWidth - 1));
+    final meanGy = sumGy / ((inputHeight - 1) * inputWidth);
+    final meanGrad = 0.5 * (meanGx + meanGy);
+
+    return (
+      tensor: buffer,
+      meanLuma: meanLuma,
+      stdLuma: stdLuma,
+      meanGrad: meanGrad,
+    );
+  }
+
+  /// Rejects pitch-black, blown-out, or flat/featureless surfaces (walls,
+  /// ceilings) that carry no eye detail so `ocec_s.onnx` cannot misclassify
+  /// them as a closed eye.
+  static bool isPlausibleEyeFrame({
+    required double meanLuma,
+    required double stdLuma,
+    required double meanGrad,
+  }) {
+    if (meanLuma < AppConfig.minEyeLuma || meanLuma > AppConfig.maxEyeLuma) {
+      return false;
+    }
+    if (stdLuma < AppConfig.minEyeLumaStd ||
+        meanGrad < AppConfig.minEyeMeanGradient) {
+      return false;
+    }
+    return true;
   }
 
   /// Maps OCEC's `prob_open` output (`0.0 = closed`, `1.0 = open`) to an
@@ -338,7 +438,11 @@ class EyeDetector {
       );
     }
 
-    if (pre.meanLuma < 8.0 || pre.meanLuma > 250.0) {
+    if (!isPlausibleEyeFrame(
+      meanLuma: pre.meanLuma,
+      stdLuma: pre.stdLuma,
+      meanGrad: pre.meanGrad,
+    )) {
       resetRuntimeState();
       return const EyeDetectionResult(
         state: EyeState.unknown,

@@ -11,6 +11,7 @@ class EyeIndicator extends StatelessWidget {
   final double holdProgress;
   final Duration closedDuration;
   final bool waitingForReopen;
+  final bool isArmed;
   final ReaderPhase phase;
 
   const EyeIndicator({
@@ -20,6 +21,7 @@ class EyeIndicator extends StatelessWidget {
     required this.holdProgress,
     this.closedDuration = Duration.zero,
     this.waitingForReopen = false,
+    this.isArmed = true,
     required this.phase,
   });
 
@@ -28,8 +30,14 @@ class EyeIndicator extends StatelessWidget {
     final ringColor = _ringColor();
     final stateColor = _stateColor();
     final String hint;
-    if (waitingForReopen) {
+    if (phase == ReaderPhase.processing) {
+      hint = 'Reading page...';
+    } else if (detection.state == EyeState.unknown) {
+      hint = 'Align eye in frame';
+    } else if (waitingForReopen) {
       hint = 'Reopen to reset';
+    } else if (!isArmed) {
+      hint = 'Open eye to arm';
     } else if (phase == ReaderPhase.reading &&
         closedDuration >= AppConfig.shortCloseMinDuration) {
       hint = 'Release → SKIP';
@@ -51,6 +59,8 @@ class EyeIndicator extends StatelessWidget {
       final target =
           (AppConfig.longCloseDuration.inMilliseconds / 1000.0).toStringAsFixed(1);
       topText = '${secs}s / ${target}s';
+    } else if (detection.state == EyeState.unknown) {
+      topText = detection.label;
     } else {
       topText = '${detection.label} ${(detection.confidence * 100).round()}%';
     }
@@ -76,9 +86,11 @@ class EyeIndicator extends StatelessWidget {
                   valueColor: AlwaysStoppedAnimation<Color>(ringColor),
                 ),
                 Icon(
-                  detection.state == EyeState.closed
-                      ? Icons.visibility_off
-                      : Icons.visibility,
+                  switch (detection.state) {
+                    EyeState.closed => Icons.visibility_off,
+                    EyeState.open => Icons.visibility,
+                    EyeState.unknown => Icons.center_focus_weak,
+                  },
                   size: 13,
                   color: stateColor,
                 ),

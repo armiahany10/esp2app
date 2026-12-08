@@ -54,6 +54,7 @@ class ReaderController extends ChangeNotifier {
   double holdProgress = 0.0;
   Duration closedDuration = Duration.zero;
   bool waitingForReopen = false;
+  bool isGestureArmed = false;
 
   OcrDocument document = const OcrDocument.empty();
   int currentParagraphIndex = 0;
@@ -67,6 +68,7 @@ class ReaderController extends ChangeNotifier {
   Timer? _discoveryRetryTimer;
   bool _inferenceBusy = false;
   int _lastProcessedEyeSeq = -1;
+  int _eyeGeneration = 0;
   DateTime? _lastInferenceStartedAt;
   bool _isAppBackgrounded = false;
   bool _disposed = false;
@@ -182,11 +184,12 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
-  void _resetGestureState({bool requireReopen = false}) {
-    _gestureDetector.reset(requireReopen: requireReopen);
+  void _resetGestureState({bool requireReopen = false, bool? armed}) {
+    _gestureDetector.reset(requireReopen: requireReopen, armed: armed);
     holdProgress = 0.0;
     closedDuration = Duration.zero;
     waitingForReopen = requireReopen;
+    isGestureArmed = _gestureDetector.isArmed;
   }
 
   Future<void> rescanCameras() async {
@@ -196,7 +199,8 @@ class ReaderController extends ChangeNotifier {
     docIp = null;
     eyeFrame = null;
     _lastProcessedEyeSeq = -1;
-    _resetGestureState();
+    _eyeGeneration++;
+    _resetGestureState(armed: false);
     eyeDetector.resetRuntimeState();
     if (phase == ReaderPhase.live) {
       docFrame = null;
@@ -212,11 +216,13 @@ class ReaderController extends ChangeNotifier {
       final age = DateTime.now().difference(lastAt);
       if (age > AppConfig.eyeFrameStaleTimeout) {
         if (_gestureDetector.isClosed ||
+            _gestureDetector.isArmed ||
             holdProgress > 0.0 ||
             closedDuration > Duration.zero ||
             waitingForReopen ||
             lastEyeDetection.state != EyeState.unknown) {
-          _resetGestureState();
+          _eyeGeneration++;
+          _resetGestureState(armed: false);
           eyeDetector.resetRuntimeState();
           lastEyeDetection = const EyeDetectionResult(
             state: EyeState.unknown,
@@ -257,6 +263,7 @@ class ReaderController extends ChangeNotifier {
     _inferenceBusy = true;
     _lastProcessedEyeSeq = seq;
     _lastInferenceStartedAt = DateTime.now();
+    final tickGen = _eyeGeneration;
 
     EyeGesture? triggeredGesture;
 
@@ -266,7 +273,7 @@ class ReaderController extends ChangeNotifier {
         confidenceThreshold: settings.confidenceThreshold,
         rotationDegrees: settings.eyeRotationDegrees,
       );
-      if (_disposed) return;
+      if (_disposed || _isAppBackgrounded || tickGen != _eyeGeneration) return;
 
       lastEyeDetection = detection;
 
@@ -282,6 +289,7 @@ class ReaderController extends ChangeNotifier {
       holdProgress = update.holdProgress;
       closedDuration = update.closedDuration;
       waitingForReopen = update.waitingForReopen;
+      isGestureArmed = update.isArmed;
       triggeredGesture = update.gesture;
       notifyListeners();
     } catch (e) {
@@ -341,9 +349,7 @@ class ReaderController extends ChangeNotifier {
     docFrame = capturedFrame;
     docStream.stop();
     phase = ReaderPhase.processing;
-    holdProgress = 0.0;
-    closedDuration = Duration.zero;
-    waitingForReopen = false;
+    _resetGestureState();
     final sessionId = ++_readingSessionId;
     notifyListeners();
 
@@ -492,7 +498,8 @@ class ReaderController extends ChangeNotifier {
     if (_disposed || _isAppBackgrounded) return;
     _isAppBackgrounded = true;
     _catchupTimer?.cancel();
-    _resetGestureState();
+    _eyeGeneration++;
+    _resetGestureState(armed: false);
     eyeDetector.resetRuntimeState();
     notifyListeners();
   }
@@ -500,7 +507,8 @@ class ReaderController extends ChangeNotifier {
   void onAppResumed() {
     if (_disposed) return;
     _isAppBackgrounded = false;
-    _resetGestureState();
+    _eyeGeneration++;
+    _resetGestureState(armed: false);
     eyeDetector.resetRuntimeState();
     notifyListeners();
     if (!isDiscovering && (eyeIp == null || docIp == null)) {
@@ -530,6 +538,8 @@ class ReaderController extends ChangeNotifier {
         nextSettings.manualDocIp != settings.manualDocIp;
     final rotationChanged =
         nextSettings.eyeRotationDegrees != settings.eyeRotationDegrees;
+    final thresholdChanged =
+        nextSettings.confidenceThreshold != settings.confidenceThreshold;
 
     settings = nextSettings;
     await settings.save();
@@ -538,7 +548,9 @@ class ReaderController extends ChangeNotifier {
       speechRate: settings.speechRate,
     );
 
-    if (rotationChanged) {
+    if (rotationChanged || thresholdChanged) {
+      _eyeGeneration++;
+      _resetGestureState(armed: false);
       eyeDetector.resetRuntimeState();
     }
 
