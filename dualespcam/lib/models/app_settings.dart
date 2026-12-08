@@ -49,6 +49,8 @@ class AppSettingsData {
   static const String _keyEnhanceImages = 'enhance_images';
   static const String _keyLastEyeIp = 'last_eye_ip';
   static const String _keyLastDocIp = 'last_doc_ip';
+  static const String _keyEyeRotation = 'eye_rotation_degrees';
+  static const String _keyEyeCalibration = 'eye_calibration_profile';
 
   final ReadingLanguage language;
   final String ocrApiKey;
@@ -57,6 +59,7 @@ class AppSettingsData {
   final double confidenceThreshold;
   final double speechRate;
   final bool enhanceImages;
+  final int eyeRotationDegrees;
 
   const AppSettingsData({
     this.language = ReadingLanguage.english,
@@ -66,7 +69,16 @@ class AppSettingsData {
     this.confidenceThreshold = AppConfig.defaultConfidence,
     this.speechRate = AppConfig.defaultSpeechRate,
     this.enhanceImages = true,
+    this.eyeRotationDegrees = AppConfig.defaultEyeRotationDegrees,
   });
+
+  static int sanitizeRotation(int? deg) {
+    final norm = ((deg ?? AppConfig.defaultEyeRotationDegrees) % 360 + 360) % 360;
+    return switch (norm) {
+      0 || 90 || 180 || 270 => norm,
+      _ => AppConfig.defaultEyeRotationDegrees,
+    };
+  }
 
   AppSettingsData copyWith({
     ReadingLanguage? language,
@@ -76,6 +88,7 @@ class AppSettingsData {
     double? confidenceThreshold,
     double? speechRate,
     bool? enhanceImages,
+    int? eyeRotationDegrees,
   }) {
     return AppSettingsData(
       language: language ?? this.language,
@@ -85,6 +98,9 @@ class AppSettingsData {
       confidenceThreshold: confidenceThreshold ?? this.confidenceThreshold,
       speechRate: speechRate ?? this.speechRate,
       enhanceImages: enhanceImages ?? this.enhanceImages,
+      eyeRotationDegrees: eyeRotationDegrees != null
+          ? sanitizeRotation(eyeRotationDegrees)
+          : this.eyeRotationDegrees,
     );
   }
 
@@ -104,6 +120,7 @@ class AppSettingsData {
       speechRate: (prefs.getDouble(_keySpeechRate) ?? AppConfig.defaultSpeechRate)
           .clamp(0.25, 0.85),
       enhanceImages: prefs.getBool(_keyEnhanceImages) ?? true,
+      eyeRotationDegrees: sanitizeRotation(prefs.getInt(_keyEyeRotation)),
     );
   }
 
@@ -119,6 +136,22 @@ class AppSettingsData {
     await prefs.setDouble(_keyConfidence, confidenceThreshold);
     await prefs.setDouble(_keySpeechRate, speechRate);
     await prefs.setBool(_keyEnhanceImages, enhanceImages);
+    await prefs.setInt(_keyEyeRotation, sanitizeRotation(eyeRotationDegrees));
+  }
+
+  static Future<String?> loadEyeCalibration() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyEyeCalibration);
+    return (raw != null && raw.trim().isNotEmpty) ? raw : null;
+  }
+
+  static Future<void> saveEyeCalibration(String? json) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (json == null || json.trim().isEmpty) {
+      await prefs.remove(_keyEyeCalibration);
+    } else {
+      await prefs.setString(_keyEyeCalibration, json);
+    }
   }
 
   static Future<void> saveLastKnownIps({String? eyeIp, String? docIp}) async {

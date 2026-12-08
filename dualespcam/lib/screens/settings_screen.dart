@@ -16,6 +16,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late double _speechRate;
   late double _confidence;
   late bool _enhanceImages;
+  late int _eyeRotationDegrees;
   late TextEditingController _ocrKeyController;
   late TextEditingController _eyeIpController;
   late TextEditingController _docIpController;
@@ -28,6 +29,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _speechRate = current.speechRate.clamp(0.25, 0.85);
     _confidence = current.confidenceThreshold.clamp(0.20, 0.85);
     _enhanceImages = current.enhanceImages;
+    _eyeRotationDegrees = current.eyeRotationDegrees;
     _ocrKeyController = TextEditingController(text: current.ocrApiKey);
     _eyeIpController = TextEditingController(text: current.manualEyeIp);
     _docIpController = TextEditingController(text: current.manualDocIp);
@@ -47,6 +49,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       speechRate: _speechRate,
       confidenceThreshold: _confidence,
       enhanceImages: _enhanceImages,
+      eyeRotationDegrees: _eyeRotationDegrees,
       ocrApiKey: _ocrKeyController.text.trim(),
       manualEyeIp: _eyeIpController.text.trim(),
       manualDocIp: _docIpController.text.trim(),
@@ -56,6 +59,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) {
       Navigator.of(context).pop();
     }
+  }
+
+  Future<void> _startCalibration() async {
+    final updated = widget.controller.settings.copyWith(
+      language: _language,
+      speechRate: _speechRate,
+      confidenceThreshold: _confidence,
+      enhanceImages: _enhanceImages,
+      eyeRotationDegrees: _eyeRotationDegrees,
+      ocrApiKey: _ocrKeyController.text.trim(),
+      manualEyeIp: _eyeIpController.text.trim(),
+      manualDocIp: _docIpController.text.trim(),
+    );
+    await widget.controller.updateSettings(updated);
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+    await widget.controller.calibrateEye();
   }
 
   @override
@@ -112,9 +133,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
 
           Text(
-            'Eye Detection Confidence: ${(_confidence * 100).round()}%',
+            'Eye Close Threshold: ${(_confidence * 100).round()}%',
             style: theme.textTheme.titleSmall?.copyWith(
               fontWeight: FontWeight.bold,
+            ),
+          ),
+          Text(
+            'Lower triggers closed easier; higher is stricter.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
           Slider(
@@ -125,11 +152,86 @@ class _SettingsScreenState extends State<SettingsScreen> {
             label: '${(_confidence * 100).round()}%',
             onChanged: (v) => setState(() => _confidence = v),
           ),
+          const SizedBox(height: 12),
+
+          Text(
+            'Eye Camera Rotation',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment<int>(value: 0, label: Text('0°')),
+              ButtonSegment<int>(value: 90, label: Text('90°')),
+              ButtonSegment<int>(value: 180, label: Text('180°')),
+              ButtonSegment<int>(value: 270, label: Text('270°')),
+            ],
+            selected: <int>{_eyeRotationDegrees},
+            onSelectionChanged: (selection) {
+              setState(() => _eyeRotationDegrees = selection.first);
+            },
+          ),
+          const SizedBox(height: 16),
+
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Single-Eye Calibration',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.controller.isEyeCalibrated
+                        ? 'Personalized profile active (2s open + 2s closed).'
+                        : 'Using Auto-Baseline. Run a quick 4s calibration for best accuracy.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: widget.controller.eyeFrame == null
+                              ? null
+                              : _startCalibration,
+                          icon: const Icon(Icons.center_focus_strong),
+                          label: const Text('Calibrate Eye (4s)'),
+                        ),
+                      ),
+                      if (widget.controller.isEyeCalibrated) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: () async {
+                            await widget.controller.resetEyeCalibration();
+                            if (mounted) setState(() {});
+                          },
+                          child: const Text('Reset to Auto'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Enhance Camera Quality'),
             subtitle: const Text(
-              'Fix white glare, screen brightness & low contrast for both cameras',
+              'Fix glare & contrast on Document OCR captures',
             ),
             value: _enhanceImages,
             onChanged: (v) => setState(() => _enhanceImages = v),

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../controller/reader_controller.dart';
-import '../services/eye_detector.dart';
 import '../services/mjpeg_stream.dart';
 import '../widgets/camera_view.dart';
 import '../widgets/eye_indicator.dart';
@@ -16,7 +15,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final ReaderController _controller = ReaderController();
-  bool _hideMissingModelBanner = false;
 
   @override
   void initState() {
@@ -54,6 +52,15 @@ class _HomeScreenState extends State<HomeScreen> {
             title: const Text('Eye Reader'),
             actions: [
               IconButton(
+                onPressed: (_controller.isCalibrating ||
+                        _controller.eyeFrame == null ||
+                        isProcessing)
+                    ? null
+                    : _controller.calibrateEye,
+                icon: const Icon(Icons.center_focus_strong),
+                tooltip: 'Calibrate Eye (4s)',
+              ),
+              IconButton(
                 onPressed: _controller.openHotspotSettings,
                 icon: const Icon(Icons.wifi_tethering),
                 tooltip: 'Hotspot Settings',
@@ -84,10 +91,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _buildStatusRow(context),
-                  if (_controller.eyeDetector.status == EyeModelStatus.missing &&
-                      !_hideMissingModelBanner) ...[
+                  if (_controller.isCalibrating) ...[
                     const SizedBox(height: 8),
-                    _buildMissingModelBanner(context),
+                    _buildCalibrationBanner(context),
                   ],
                   if (_controller.errorMessage != null) ...[
                     const SizedBox(height: 8),
@@ -123,6 +129,10 @@ class _HomeScreenState extends State<HomeScreen> {
                                   status: _controller.eyeStatus,
                                   ip: _controller.eyeIp,
                                   compact: true,
+                                  quarterTurns:
+                                      (_controller.settings.eyeRotationDegrees ~/
+                                              90) %
+                                          4,
                                 ),
                               ),
                               const SizedBox(height: 4),
@@ -215,7 +225,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final eyeOnline = _controller.eyeStatus == StreamConnectionStatus.streaming;
     final docOnline = _controller.docStatus == StreamConnectionStatus.streaming ||
         _controller.phase != ReaderPhase.live;
-    final modelReady = _controller.eyeDetector.isReady;
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -241,9 +250,11 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 8),
           _statusChip(
             context,
-            label: modelReady ? 'YOLO Ready' : 'YOLO Offline',
-            ok: modelReady,
-            icon: Icons.memory,
+            label: _controller.isEyeCalibrated ? 'Eye Calibrated' : 'Eye Auto',
+            ok: _controller.eyeDetector.isReady,
+            icon: _controller.isEyeCalibrated
+                ? Icons.verified_outlined
+                : Icons.auto_awesome,
           ),
           const SizedBox(width: 8),
           _statusChip(
@@ -299,32 +310,40 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildMissingModelBanner(BuildContext context) {
+  Widget _buildCalibrationBanner(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Material(
-      color: colorScheme.tertiaryContainer,
+      color: colorScheme.primaryContainer,
       borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.info_outline, color: colorScheme.onTertiaryContainer),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'eye_model.tflite not found in assets/models/. '
-                'On-screen START/SKIP/STOP buttons still work.',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colorScheme.onTertiaryContainer,
+            Row(
+              children: [
+                Icon(Icons.center_focus_strong,
+                    size: 18, color: colorScheme.onPrimaryContainer),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _controller.calibrationPrompt ?? 'Calibrating eye...',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onPrimaryContainer,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-            IconButton(
-              onPressed: () => setState(() => _hideMissingModelBanner = true),
-              icon: Icon(Icons.close,
-                  size: 18, color: colorScheme.onTertiaryContainer),
-              visualDensity: VisualDensity.compact,
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: _controller.calibrationProgress.clamp(0.0, 1.0),
+                minHeight: 6,
+              ),
             ),
           ],
         ),

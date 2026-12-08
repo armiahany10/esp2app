@@ -139,7 +139,7 @@ class ImagePreprocessor {
   }
 
   /// Mutates a resized eye-camera image in-place to correct white balance,
-  /// screen-glare overexposure, dark rooms, and low contrast before YOLO.
+  /// screen-glare overexposure, dark rooms, and low contrast if needed for display.
   static void enhanceEyeImage(img.Image image) {
     final w = image.width;
     final h = image.height;

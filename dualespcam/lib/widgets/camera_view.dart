@@ -12,6 +12,7 @@ class CameraView extends StatelessWidget {
   final bool isLoading;
   final String? loadingLabel;
   final bool compact;
+  final int quarterTurns;
 
   const CameraView({
     super.key,
@@ -23,6 +24,7 @@ class CameraView extends StatelessWidget {
     this.isLoading = false,
     this.loadingLabel,
     this.compact = false,
+    this.quarterTurns = 0,
   });
 
   @override
@@ -48,10 +50,13 @@ class CameraView extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             if (frame != null)
-              Image.memory(
-                frame!,
-                gaplessPlayback: true,
-                fit: BoxFit.cover,
+              RotatedBox(
+                quarterTurns: quarterTurns,
+                child: Image.memory(
+                  frame!,
+                  gaplessPlayback: true,
+                  fit: BoxFit.cover,
+                ),
               )
             else
               _buildPlaceholder(context, statusText),
