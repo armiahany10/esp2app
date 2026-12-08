@@ -50,7 +50,6 @@ class AppSettingsData {
   static const String _keyLastEyeIp = 'last_eye_ip';
   static const String _keyLastDocIp = 'last_doc_ip';
   static const String _keyEyeRotation = 'eye_rotation_degrees';
-  static const String _keyEyeCalibration = 'eye_calibration_profile';
 
   final ReadingLanguage language;
   final String ocrApiKey;
@@ -137,21 +136,6 @@ class AppSettingsData {
     await prefs.setDouble(_keySpeechRate, speechRate);
     await prefs.setBool(_keyEnhanceImages, enhanceImages);
     await prefs.setInt(_keyEyeRotation, sanitizeRotation(eyeRotationDegrees));
-  }
-
-  static Future<String?> loadEyeCalibration() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyEyeCalibration);
-    return (raw != null && raw.trim().isNotEmpty) ? raw : null;
-  }
-
-  static Future<void> saveEyeCalibration(String? json) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (json == null || json.trim().isEmpty) {
-      await prefs.remove(_keyEyeCalibration);
-    } else {
-      await prefs.setString(_keyEyeCalibration, json);
-    }
   }
 
   static Future<void> saveLastKnownIps({String? eyeIp, String? docIp}) async {

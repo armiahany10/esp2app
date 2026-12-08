@@ -5,6 +5,8 @@ class AppConfig {
   static const String defaultOcrApiKey = 'K8411413514392688957';
   static const String ocrEndpoint = 'https://api.ocr.space/parse/image';
 
+  static const String eyeModelAssetPath = 'assets/models/ocec_s.onnx';
+
   static const int defaultHttpPort = 80;
   static const int defaultStreamPort = 81;
   static const String idPath = '/id';
@@ -22,10 +24,6 @@ class AppConfig {
   static const Duration discoveryRetryInterval = Duration(seconds: 6);
 
   static const int defaultEyeRotationDegrees = 90;
-  static const Duration calibrationOpenDuration = Duration(milliseconds: 2000);
-  static const Duration calibrationSettleDuration = Duration(milliseconds: 450);
-  static const Duration calibrationClosedDuration = Duration(milliseconds: 2000);
-  static const Duration calibrationSampleInterval = Duration(milliseconds: 150);
 
   static const double defaultConfidence = 0.50;
   static const double defaultSpeechRate = 0.48;

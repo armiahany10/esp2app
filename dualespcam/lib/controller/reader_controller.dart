@@ -17,7 +17,7 @@ import '../services/tts_service.dart';
 
 enum ReaderPhase { live, processing, reading }
 
-/// Coordinates dual camera streams, near-eye CV gestures, OCR, and TTS.
+/// Coordinates dual camera streams, local OCEC single-eye ONNX gestures, OCR, and TTS.
 class ReaderController extends ChangeNotifier {
   final MjpegStreamClient eyeStream = MjpegStreamClient();
   final MjpegStreamClient docStream = MjpegStreamClient();
@@ -58,11 +58,6 @@ class ReaderController extends ChangeNotifier {
   String? errorMessage;
   String? statusBanner;
 
-  bool isCalibrating = false;
-  String? calibrationPrompt;
-  double calibrationProgress = 0.0;
-  bool get isEyeCalibrated => eyeDetector.isCalibrated;
-
   Timer? _eyeInferenceTimer;
   Timer? _discoveryRetryTimer;
   bool _inferenceBusy = false;
@@ -83,9 +78,7 @@ class ReaderController extends ChangeNotifier {
       language: settings.language,
       speechRate: settings.speechRate,
     );
-    final savedCalJson = await AppSettingsData.loadEyeCalibration();
-    final savedCal = EyeCalibrationProfile.tryFromJsonString(savedCalJson);
-    await eyeDetector.init(calibration: savedCal);
+    await eyeDetector.init();
 
     _subscriptions.add(
       eyeStream.frameStream.listen((frame) {
@@ -194,7 +187,7 @@ class ReaderController extends ChangeNotifier {
   }
 
   Future<void> _runEyeTick() async {
-    if (_disposed || _inferenceBusy || isCalibrating) return;
+    if (_disposed || _inferenceBusy) return;
     if (!eyeDetector.isReady) return;
     final frame = eyeStream.lastFrame;
     if (frame == null) return;
@@ -206,7 +199,7 @@ class ReaderController extends ChangeNotifier {
         confidenceThreshold: settings.confidenceThreshold,
         rotationDegrees: settings.eyeRotationDegrees,
       );
-      if (_disposed || isCalibrating) return;
+      if (_disposed) return;
 
       lastEyeDetection = detection;
 
@@ -401,12 +394,7 @@ class ReaderController extends ChangeNotifier {
     );
 
     if (rotationChanged) {
-      final cal = eyeDetector.calibration;
-      if (cal != null && cal.rotationDegrees != settings.eyeRotationDegrees) {
-        await resetEyeCalibration();
-      } else {
-        eyeDetector.resetRuntimeState();
-      }
+      eyeDetector.resetRuntimeState();
     }
 
     notifyListeners();
@@ -414,110 +402,6 @@ class ReaderController extends ChangeNotifier {
     if (ipsChanged) {
       await rescanCameras();
     }
-  }
-
-  Future<bool> calibrateEye() async {
-    if (_disposed || isCalibrating || phase == ReaderPhase.processing) {
-      return false;
-    }
-    if (eyeStream.lastFrame == null) {
-      errorMessage = 'No eye camera frame yet. Connect the eye camera first.';
-      notifyListeners();
-      return false;
-    }
-
-    isCalibrating = true;
-    errorMessage = null;
-    holdProgress = 0.0;
-    calibrationProgress = 0.0;
-    calibrationPrompt = 'Keep eye OPEN (look normally)...';
-    _gestureDetector.reset();
-    notifyListeners();
-
-    try {
-      final openSamples = <EyeFrameFeatures>[];
-      final closedSamples = <EyeFrameFeatures>[];
-      final sampleInterval = AppConfig.calibrationSampleInterval;
-      final openSteps = (AppConfig.calibrationOpenDuration.inMilliseconds /
-              sampleInterval.inMilliseconds)
-          .ceil();
-      final closedSteps = (AppConfig.calibrationClosedDuration.inMilliseconds /
-              sampleInterval.inMilliseconds)
-          .ceil();
-
-      for (int i = 0; i < openSteps; i++) {
-        if (_disposed) return false;
-        final frame = eyeStream.lastFrame;
-        if (frame != null) {
-          final features = await eyeDetector.extractFeatures(
-            frame,
-            rotationDegrees: settings.eyeRotationDegrees,
-          );
-          if (features != null) openSamples.add(features);
-        }
-        calibrationProgress = ((i + 1) / openSteps) * 0.45;
-        notifyListeners();
-        await Future<void>.delayed(sampleInterval);
-      }
-
-      if (_disposed) return false;
-      HapticFeedback.mediumImpact();
-      calibrationPrompt = 'Now CLOSE your eye...';
-      calibrationProgress = 0.50;
-      notifyListeners();
-      await Future<void>.delayed(AppConfig.calibrationSettleDuration);
-
-      for (int i = 0; i < closedSteps; i++) {
-        if (_disposed) return false;
-        final frame = eyeStream.lastFrame;
-        if (frame != null) {
-          final features = await eyeDetector.extractFeatures(
-            frame,
-            rotationDegrees: settings.eyeRotationDegrees,
-          );
-          if (features != null) closedSamples.add(features);
-        }
-        calibrationProgress = 0.50 + ((i + 1) / closedSteps) * 0.50;
-        notifyListeners();
-        await Future<void>.delayed(sampleInterval);
-      }
-
-      if (_disposed) return false;
-      final profile = EyeDetector.buildCalibrationProfile(
-        openSamples: openSamples,
-        closedSamples: closedSamples,
-        rotationDegrees: settings.eyeRotationDegrees,
-      );
-
-      if (profile == null) {
-        errorMessage =
-            'Calibration failed: eye camera frames were unclear. Try again with good lighting.';
-        return false;
-      }
-
-      eyeDetector.setCalibration(profile);
-      await AppSettingsData.saveEyeCalibration(profile.toJsonString());
-      HapticFeedback.heavyImpact();
-      _gestureDetector.reset(requireReopen: true);
-      return true;
-    } catch (e) {
-      if (!_disposed) {
-        errorMessage = 'Calibration error: $e';
-      }
-      return false;
-    } finally {
-      isCalibrating = false;
-      calibrationPrompt = null;
-      calibrationProgress = 0.0;
-      if (!_disposed) notifyListeners();
-    }
-  }
-
-  Future<void> resetEyeCalibration() async {
-    if (_disposed) return;
-    eyeDetector.setCalibration(null);
-    await AppSettingsData.saveEyeCalibration(null);
-    notifyListeners();
   }
 
   Future<void> openHotspotSettings() async {

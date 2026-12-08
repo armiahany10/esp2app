@@ -94,9 +94,9 @@ class EyeIndicator extends StatelessWidget {
   }
 
   String _modelLabel() => switch (modelStatus) {
-        EyeModelStatus.uninitialized => 'Initializing...',
-        EyeModelStatus.missing => 'Detector offline',
-        EyeModelStatus.error => 'Detector error',
+        EyeModelStatus.uninitialized => 'Loading model...',
+        EyeModelStatus.missing => 'Model missing',
+        EyeModelStatus.error => 'Model error',
         EyeModelStatus.ready => 'Ready',
       };
 

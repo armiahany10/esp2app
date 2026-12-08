@@ -61,24 +61,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _startCalibration() async {
-    final updated = widget.controller.settings.copyWith(
-      language: _language,
-      speechRate: _speechRate,
-      confidenceThreshold: _confidence,
-      enhanceImages: _enhanceImages,
-      eyeRotationDegrees: _eyeRotationDegrees,
-      ocrApiKey: _ocrKeyController.text.trim(),
-      manualEyeIp: _eyeIpController.text.trim(),
-      manualDocIp: _docIpController.text.trim(),
-    );
-    await widget.controller.updateSettings(updated);
-    if (mounted) {
-      Navigator.of(context).pop();
-    }
-    await widget.controller.calibrateEye();
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -172,58 +154,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onSelectionChanged: (selection) {
               setState(() => _eyeRotationDegrees = selection.first);
             },
-          ),
-          const SizedBox(height: 16),
-
-          Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Single-Eye Calibration',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    widget.controller.isEyeCalibrated
-                        ? 'Personalized profile active (2s open + 2s closed).'
-                        : 'Using Auto-Baseline. Run a quick 4s calibration for best accuracy.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: widget.controller.eyeFrame == null
-                              ? null
-                              : _startCalibration,
-                          icon: const Icon(Icons.center_focus_strong),
-                          label: const Text('Calibrate Eye (4s)'),
-                        ),
-                      ),
-                      if (widget.controller.isEyeCalibrated) ...[
-                        const SizedBox(width: 8),
-                        OutlinedButton(
-                          onPressed: () async {
-                            await widget.controller.resetEyeCalibration();
-                            if (mounted) setState(() {});
-                          },
-                          child: const Text('Reset to Auto'),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ),
           ),
           const SizedBox(height: 12),
 

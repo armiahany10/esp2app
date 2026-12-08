@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../controller/reader_controller.dart';
+import '../services/eye_detector.dart';
 import '../services/mjpeg_stream.dart';
 import '../widgets/camera_view.dart';
 import '../widgets/eye_indicator.dart';
@@ -15,6 +16,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final ReaderController _controller = ReaderController();
+  bool _hideModelBanner = false;
 
   @override
   void initState() {
@@ -52,15 +54,6 @@ class _HomeScreenState extends State<HomeScreen> {
             title: const Text('Eye Reader'),
             actions: [
               IconButton(
-                onPressed: (_controller.isCalibrating ||
-                        _controller.eyeFrame == null ||
-                        isProcessing)
-                    ? null
-                    : _controller.calibrateEye,
-                icon: const Icon(Icons.center_focus_strong),
-                tooltip: 'Calibrate Eye (4s)',
-              ),
-              IconButton(
                 onPressed: _controller.openHotspotSettings,
                 icon: const Icon(Icons.wifi_tethering),
                 tooltip: 'Hotspot Settings',
@@ -91,9 +84,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _buildStatusRow(context),
-                  if (_controller.isCalibrating) ...[
+                  if ((_controller.eyeDetector.status ==
+                              EyeModelStatus.missing ||
+                          _controller.eyeDetector.status ==
+                              EyeModelStatus.error) &&
+                      !_hideModelBanner) ...[
                     const SizedBox(height: 8),
-                    _buildCalibrationBanner(context),
+                    _buildModelBanner(context),
                   ],
                   if (_controller.errorMessage != null) ...[
                     const SizedBox(height: 8),
@@ -250,11 +247,9 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 8),
           _statusChip(
             context,
-            label: _controller.isEyeCalibrated ? 'Eye Calibrated' : 'Eye Auto',
+            label: _controller.eyeDetector.isReady ? 'OCEC Ready' : 'Model Offline',
             ok: _controller.eyeDetector.isReady,
-            icon: _controller.isEyeCalibrated
-                ? Icons.verified_outlined
-                : Icons.auto_awesome,
+            icon: Icons.memory,
           ),
           const SizedBox(width: 8),
           _statusChip(
@@ -310,40 +305,32 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildCalibrationBanner(BuildContext context) {
+  Widget _buildModelBanner(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final msg = _controller.eyeDetector.errorMessage ?? 'Eye model offline';
     return Material(
-      color: colorScheme.primaryContainer,
+      color: colorScheme.tertiaryContainer,
       borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
           children: [
-            Row(
-              children: [
-                Icon(Icons.center_focus_strong,
-                    size: 18, color: colorScheme.onPrimaryContainer),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _controller.calibrationPrompt ?? 'Calibrating eye...',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: colorScheme.onPrimaryContainer,
-                    ),
-                  ),
+            Icon(Icons.info_outline, color: colorScheme.onTertiaryContainer),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                '$msg On-screen START/SKIP/STOP buttons still work.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colorScheme.onTertiaryContainer,
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: _controller.calibrationProgress.clamp(0.0, 1.0),
-                minHeight: 6,
               ),
+            ),
+            IconButton(
+              onPressed: () => setState(() => _hideModelBanner = true),
+              icon: Icon(Icons.close,
+                  size: 18, color: colorScheme.onTertiaryContainer),
+              visualDensity: VisualDensity.compact,
             ),
           ],
         ),
