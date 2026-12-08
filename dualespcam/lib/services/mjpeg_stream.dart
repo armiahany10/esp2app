@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
@@ -24,19 +23,14 @@ class MjpegStreamClient {
 
   StreamConnectionStatus _status = StreamConnectionStatus.stopped;
   Uint8List? _lastFrame;
-  String? _lastError;
-  String? _currentUrl;
 
   Stream<Uint8List> get frameStream => _frameController.stream;
   Stream<StreamConnectionStatus> get statusStream => _statusController.stream;
   StreamConnectionStatus get status => _status;
   Uint8List? get lastFrame => _lastFrame;
-  String? get lastError => _lastError;
-  String? get currentUrl => _currentUrl;
 
   void start(String url) {
     if (_disposed) return;
-    _currentUrl = url;
     _running = true;
     _generation++;
     final gen = _generation;
@@ -93,14 +87,12 @@ class MjpegStreamClient {
         }
 
         attempt = 0;
-        _lastError = null;
         await _consumeStream(response.stream, gen);
       } catch (e) {
         if (!_running || _disposed || gen != _generation) {
           client.close();
           return;
         }
-        _lastError = e.toString();
         debugPrint('MJPEG stream error ($url): $e');
         _setStatus(StreamConnectionStatus.error);
       } finally {

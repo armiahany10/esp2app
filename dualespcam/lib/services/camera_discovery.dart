@@ -7,15 +7,11 @@ import '../models/app_settings.dart';
 class DiscoveryResult {
   final String? eyeIp;
   final String? docIp;
-  final String? hotspotSubnet;
 
   const DiscoveryResult({
     this.eyeIp,
     this.docIp,
-    this.hotspotSubnet,
   });
-
-  bool get hasBoth => eyeIp != null && docIp != null;
 }
 
 class _SubnetCandidate {
@@ -44,14 +40,11 @@ class CameraDiscoveryService {
     String? docIp = manualDocIp.trim().isNotEmpty ? manualDocIp.trim() : null;
 
     final candidates = await _detectSubnetCandidates();
-    final hotspotSubnet =
-        candidates.isNotEmpty ? '${candidates.first.prefix}.0/24' : null;
 
     if (eyeIp != null && docIp != null) {
       return DiscoveryResult(
         eyeIp: eyeIp,
         docIp: docIp,
-        hotspotSubnet: hotspotSubnet,
       );
     }
 
@@ -85,7 +78,6 @@ class CameraDiscoveryService {
         return DiscoveryResult(
           eyeIp: eyeIp,
           docIp: docIp,
-          hotspotSubnet: hotspotSubnet,
         );
       }
 
@@ -127,7 +119,6 @@ class CameraDiscoveryService {
     return DiscoveryResult(
       eyeIp: eyeIp,
       docIp: docIp,
-      hotspotSubnet: hotspotSubnet,
     );
   }
 

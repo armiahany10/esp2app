@@ -12,7 +12,6 @@ class AppConfig {
   static const int defaultStreamPort = 81;
   static const String idPath = '/id';
   static const String streamPath = '/stream';
-  static const String capturePath = '/capture';
 
   static String streamUrl(String ip) => 'http://$ip:$defaultStreamPort$streamPath';
   static String idUrl(String ip) => 'http://$ip:$defaultHttpPort$idPath';

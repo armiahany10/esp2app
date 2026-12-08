@@ -7,7 +7,6 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../config.dart';
 import '../logic/eye_gesture_detector.dart';
 import '../logic/image_preprocessor.dart';
-import '../logic/text_utils.dart';
 import '../models/app_settings.dart';
 import '../models/ocr_document.dart';
 import '../services/camera_discovery.dart';
@@ -38,7 +37,6 @@ class ReaderController extends ChangeNotifier {
 
   String? eyeIp;
   String? docIp;
-  String? hotspotSubnet;
   bool isDiscovering = false;
 
   Uint8List? eyeFrame;
@@ -148,8 +146,6 @@ class ReaderController extends ChangeNotifier {
       );
 
       if (_disposed) return;
-
-      hotspotSubnet = result.hotspotSubnet;
 
       final prevEyeIp = eyeIp;
       final prevDocIp = docIp;
