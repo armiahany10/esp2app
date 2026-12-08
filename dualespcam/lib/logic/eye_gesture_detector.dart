@@ -31,6 +31,7 @@ class EyeGestureDetector {
   final Duration shortCloseMin;
   final Duration closedConfirmDuration;
   final Duration openConfirmDuration;
+  final Duration unknownCancelDuration;
   final Duration maxFrameStep;
   final bool requireOpenToArm;
   final DateTime Function() _clock;
@@ -47,6 +48,7 @@ class EyeGestureDetector {
     this.shortCloseMin = const Duration(milliseconds: 800),
     this.closedConfirmDuration = const Duration(milliseconds: 200),
     this.openConfirmDuration = const Duration(milliseconds: 350),
+    this.unknownCancelDuration = const Duration(milliseconds: 200),
     this.maxFrameStep = const Duration(milliseconds: 350),
     this.requireOpenToArm = true,
     DateTime Function()? clock,
@@ -178,8 +180,10 @@ class EyeGestureDetector {
 
     _nonClosedSince ??= now;
     final nonClosedElapsed = now.difference(_nonClosedSince!);
+    final confirmThreshold =
+        state == EyeState.unknown ? unknownCancelDuration : openConfirmDuration;
 
-    if (nonClosedElapsed < openConfirmDuration) {
+    if (nonClosedElapsed < confirmThreshold) {
       if (_waitingForReopen) {
         return EyeGestureUpdate(
           gesture: null,

@@ -19,6 +19,7 @@ class AppConfig {
   static const Duration shortCloseMinDuration = Duration(milliseconds: 800);
   static const Duration closedConfirmDuration = Duration(milliseconds: 200);
   static const Duration openConfirmDuration = Duration(milliseconds: 350);
+  static const Duration unknownCancelDuration = Duration(milliseconds: 200);
   static const Duration maxGestureFrameStep = Duration(milliseconds: 350);
 
   static const Duration eyeInferenceInterval = Duration(milliseconds: 90);
@@ -26,10 +27,12 @@ class AppConfig {
   static const Duration discoveryRetryInterval = Duration(seconds: 6);
   static const double probOpenEmaAlpha = 0.65;
 
-  static const double minEyeLuma = 8.0;
-  static const double maxEyeLuma = 245.0;
+  static const double minEyeLuma = 12.0;
+  static const double maxEyeLuma = 240.0;
   static const double minEyeLumaStd = 8.0;
-  static const double minEyeMeanGradient = 3.5;
+  static const double minEyeSkinRatio = 0.20;
+  static const double minEyeCenterVerticalGrad = 2.8;
+  static const double minEyeHorizontalEdgeRatio = 0.32;
 
   static const int defaultEyeRotationDegrees = 90;
 

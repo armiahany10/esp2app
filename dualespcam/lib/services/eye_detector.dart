@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:isolate';
-import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:image/image.dart' as img;
 import '../config.dart';
 import '../logic/eye_gesture_detector.dart';
+import '../logic/eye_presence_classifier.dart';
 
 enum EyeModelStatus { uninitialized, ready, missing, error }
 
@@ -31,8 +31,7 @@ class _PreprocessWorker {
   Completer<void>? _readyCompleter;
   final Map<
       int,
-      Completer<
-          ({Float32List tensor, double meanLuma, double stdLuma, double meanGrad})?>
+      Completer<({Float32List tensor, EyePresenceMetrics metrics})?>
   > _pending = {};
   int _nextId = 0;
   bool _closed = false;
@@ -56,8 +55,10 @@ class _PreprocessWorker {
         if (!ready.isCompleted) ready.complete();
         return;
       }
-      if (message is (int, TransferableTypedData?, double, double, double)) {
-        final (id, tensorData, meanLuma, stdLuma, meanGrad) = message;
+      if (message
+          is (int, TransferableTypedData?, double, double, double, double, double, double)) {
+        final (id, tensorData, meanLuma, stdLuma, meanGx, meanGy, centerVerticalGrad, skinRatio) =
+            message;
         final completer = _pending.remove(id);
         if (completer == null || completer.isCompleted) return;
         if (tensorData == null) {
@@ -66,9 +67,14 @@ class _PreprocessWorker {
           final tensor = tensorData.materialize().asFloat32List();
           completer.complete((
             tensor: tensor,
-            meanLuma: meanLuma,
-            stdLuma: stdLuma,
-            meanGrad: meanGrad,
+            metrics: EyePresenceMetrics(
+              meanLuma: meanLuma,
+              stdLuma: stdLuma,
+              meanGx: meanGx,
+              meanGy: meanGy,
+              centerVerticalGrad: centerVerticalGrad,
+              skinRatio: skinRatio,
+            ),
           ));
         }
       }
@@ -84,8 +90,7 @@ class _PreprocessWorker {
     }
   }
 
-  Future<({Float32List tensor, double meanLuma, double stdLuma, double meanGrad})?>
-      process(
+  Future<({Float32List tensor, EyePresenceMetrics metrics})?> process(
     Uint8List jpegBytes,
     int rotationDegrees,
   ) async {
@@ -93,8 +98,8 @@ class _PreprocessWorker {
     if (_closed || port == null) return null;
 
     final id = _nextId++;
-    final completer = Completer<
-        ({Float32List tensor, double meanLuma, double stdLuma, double meanGrad})?>();
+    final completer =
+        Completer<({Float32List tensor, EyePresenceMetrics metrics})?>();
     _pending[id] = completer;
 
     port.send((
@@ -123,14 +128,18 @@ class _PreprocessWorker {
           rotationDegrees: rotationDegrees,
         );
         if (result == null) {
-          mainPort.send((id, null, 0.0, 0.0, 0.0));
+          mainPort.send((id, null, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
         } else {
+          final m = result.metrics;
           mainPort.send((
             id,
             TransferableTypedData.fromList([result.tensor]),
-            result.meanLuma,
-            result.stdLuma,
-            result.meanGrad,
+            m.meanLuma,
+            m.stdLuma,
+            m.meanGx,
+            m.meanGy,
+            m.centerVerticalGrad,
+            m.skinRatio,
           ));
         }
       }
@@ -235,13 +244,11 @@ class EyeDetector {
 
   /// Decodes a JPEG frame, rotates it clockwise by [rotationDegrees], center-crops
   /// to the 5:3 (40x24) aspect ratio to avoid distortion, resizes to 40x24 (W x H),
-  /// and packs RGB pixels into an NCHW `[1, 3, 24, 40]` float32 tensor along with
-  /// luma statistics used to filter out featureless non-eye frames.
+  /// packs RGB pixels into an NCHW `[1, 3, 24, 40]` float32 tensor, and extracts
+  /// Stage 1 CV eye-presence metrics.
   static ({
     Float32List tensor,
-    double meanLuma,
-    double stdLuma,
-    double meanGrad,
+    EyePresenceMetrics metrics,
   })? preprocessToNchw(
     Uint8List jpegBytes, {
     int rotationDegrees = AppConfig.defaultEyeRotationDegrees,
@@ -294,8 +301,6 @@ class EyeDetector {
 
     const planeSize = inputWidth * inputHeight;
     final buffer = Float32List(3 * planeSize);
-    final luma = Float32List(planeSize);
-    double sumLuma = 0.0;
 
     for (int y = 0; y < inputHeight; y++) {
       for (int x = 0; x < inputWidth; x++) {
@@ -308,64 +313,16 @@ class EyeDetector {
         buffer[offset] = (r / 255.0).clamp(0.0, 1.0);
         buffer[planeSize + offset] = (g / 255.0).clamp(0.0, 1.0);
         buffer[2 * planeSize + offset] = (b / 255.0).clamp(0.0, 1.0);
-
-        final lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        luma[offset] = lum;
-        sumLuma += lum;
       }
     }
 
-    final meanLuma = sumLuma / planeSize;
-    double sumSq = 0.0;
-    for (int i = 0; i < planeSize; i++) {
-      final diff = luma[i] - meanLuma;
-      sumSq += diff * diff;
-    }
-    final stdLuma = math.sqrt(sumSq / planeSize);
-
-    double sumGx = 0.0;
-    for (int y = 0; y < inputHeight; y++) {
-      final rowOffset = y * inputWidth;
-      for (int x = 1; x < inputWidth; x++) {
-        sumGx += (luma[rowOffset + x] - luma[rowOffset + x - 1]).abs();
-      }
-    }
-    double sumGy = 0.0;
-    for (int y = 1; y < inputHeight; y++) {
-      final rowOffset = y * inputWidth;
-      final prevRowOffset = (y - 1) * inputWidth;
-      for (int x = 0; x < inputWidth; x++) {
-        sumGy += (luma[rowOffset + x] - luma[prevRowOffset + x]).abs();
-      }
-    }
-    final meanGx = sumGx / (inputHeight * (inputWidth - 1));
-    final meanGy = sumGy / ((inputHeight - 1) * inputWidth);
-    final meanGrad = 0.5 * (meanGx + meanGy);
-
-    return (
-      tensor: buffer,
-      meanLuma: meanLuma,
-      stdLuma: stdLuma,
-      meanGrad: meanGrad,
+    final metrics = EyePresenceClassifier.extractMetricsFromNchw(
+      buffer,
+      width: inputWidth,
+      height: inputHeight,
     );
-  }
 
-  /// Rejects pitch-black, blown-out, or flat/featureless surfaces (walls,
-  /// ceilings) that carry no eye detail so `ocec_s.onnx` cannot misclassify
-  /// them as a closed eye.
-  static bool isPlausibleEyeFrame({
-    required double meanLuma,
-    required double stdLuma,
-    required double meanGrad,
-  }) {
-    if (meanLuma < AppConfig.minEyeLuma || meanLuma > AppConfig.maxEyeLuma) {
-      return false;
-    }
-    if (stdLuma < AppConfig.minEyeLumaStd ||
-        meanGrad < AppConfig.minEyeMeanGradient) {
-      return false;
-    }
-    return true;
+    return (tensor: buffer, metrics: metrics);
   }
 
   /// Maps OCEC's `prob_open` output (`0.0 = closed`, `1.0 = open`) to an
@@ -438,11 +395,8 @@ class EyeDetector {
       );
     }
 
-    if (!isPlausibleEyeFrame(
-      meanLuma: pre.meanLuma,
-      stdLuma: pre.stdLuma,
-      meanGrad: pre.meanGrad,
-    )) {
+    final presence = EyePresenceClassifier.classify(pre.metrics);
+    if (!presence.isEye) {
       resetRuntimeState();
       return const EyeDetectionResult(
         state: EyeState.unknown,

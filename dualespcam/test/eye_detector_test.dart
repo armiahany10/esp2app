@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:dualespcam/config.dart';
 import 'package:dualespcam/logic/eye_gesture_detector.dart';
+import 'package:dualespcam/logic/eye_presence_classifier.dart';
 import 'package:dualespcam/services/eye_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -14,10 +15,30 @@ EyeGestureDetector _makeDetector(
     shortCloseMin: AppConfig.shortCloseMinDuration,
     closedConfirmDuration: AppConfig.closedConfirmDuration,
     openConfirmDuration: AppConfig.openConfirmDuration,
+    unknownCancelDuration: AppConfig.unknownCancelDuration,
     maxFrameStep: AppConfig.maxGestureFrameStep,
     requireOpenToArm: requireOpenToArm,
     clock: clock,
   );
+}
+
+Float32List _nchwFromRgbBuilder(
+  List<int> Function(int x, int y) rgbAt, {
+  int width = EyeDetector.inputWidth,
+  int height = EyeDetector.inputHeight,
+}) {
+  final planeSize = width * height;
+  final buf = Float32List(3 * planeSize);
+  for (int y = 0; y < height; y++) {
+    for (int x = 0; x < width; x++) {
+      final rgb = rgbAt(x, y);
+      final offset = y * width + x;
+      buf[offset] = rgb[0] / 255.0;
+      buf[planeSize + offset] = rgb[1] / 255.0;
+      buf[2 * planeSize + offset] = rgb[2] / 255.0;
+    }
+  }
+  return buf;
 }
 
 void main() {
@@ -51,10 +72,10 @@ void main() {
       const planeSize = EyeDetector.inputWidth * EyeDetector.inputHeight;
       expect(planeSize, 960);
       expect(pre!.tensor.length, 3 * planeSize);
-      expect(pre.meanLuma, greaterThan(15.0));
-      expect(pre.meanLuma, lessThan(240.0));
-      expect(pre.stdLuma, greaterThan(8.0));
-      expect(pre.meanGrad, greaterThan(0.0));
+      expect(pre.metrics.meanLuma, greaterThan(15.0));
+      expect(pre.metrics.meanLuma, lessThan(240.0));
+      expect(pre.metrics.stdLuma, greaterThan(8.0));
+      expect(pre.metrics.meanGx, greaterThan(0.0));
 
       // Top-left (x=2, y=12) was bottom half -> Blue (no green from cropped edges)
       const leftIdx = 12 * EyeDetector.inputWidth + 2;
@@ -69,51 +90,82 @@ void main() {
       expect(pre.tensor[2 * planeSize + rightIdx], lessThan(0.15)); // B
     });
 
-    test('isPlausibleEyeFrame rejects flat ceiling/wall frames and accepts eye texture', () {
-      // Smooth ceiling gradient like the video (meanGrad ~ 2.2)
-      expect(
-        EyeDetector.isPlausibleEyeFrame(
-          meanLuma: 165.0,
-          stdLuma: 25.0,
-          meanGrad: 2.2,
+    test('EyePresenceClassifier rejects ceiling/wall/clutter and accepts open & closed eyes', () {
+      // 1. Blank grey ceiling gradient -> No Eye
+      final ceiling = _nchwFromRgbBuilder((x, y) {
+        final v = 120 + (x * 2);
+        return [v, v, v];
+      });
+      final ceilingRes = EyePresenceClassifier.classify(
+        EyePresenceClassifier.extractMetricsFromNchw(
+          ceiling,
+          width: EyeDetector.inputWidth,
+          height: EyeDetector.inputHeight,
         ),
-        isFalse,
       );
-      // Uniform flat frame
-      expect(
-        EyeDetector.isPlausibleEyeFrame(
-          meanLuma: 140.0,
-          stdLuma: 0.5,
-          meanGrad: 0.1,
+      expect(ceilingRes.isEye, isFalse);
+
+      // 2. Warm beige blank wall (skin-like color, flat center) -> No Eye
+      final beigeWall = _nchwFromRgbBuilder(
+        (x, y) => x < 20 ? const [195, 145, 115] : const [197, 147, 117],
+      );
+      final wallRes = EyePresenceClassifier.classify(
+        EyePresenceClassifier.extractMetricsFromNchw(
+          beigeWall,
+          width: EyeDetector.inputWidth,
+          height: EyeDetector.inputHeight,
         ),
-        isFalse,
       );
-      // Pitch black / blown-out white
-      expect(
-        EyeDetector.isPlausibleEyeFrame(
-          meanLuma: 4.0,
-          stdLuma: 15.0,
-          meanGrad: 8.0,
+      expect(wallRes.isEye, isFalse);
+
+      // 3. Non-skin textured object (blue/grey checkerboard) -> No Eye
+      final clutter = _nchwFromRgbBuilder((x, y) {
+        final dark = ((x ~/ 4) + (y ~/ 4)).isEven;
+        return dark ? const [45, 115, 205] : const [210, 220, 230];
+      });
+      final clutterRes = EyePresenceClassifier.classify(
+        EyePresenceClassifier.extractMetricsFromNchw(
+          clutter,
+          width: EyeDetector.inputWidth,
+          height: EyeDetector.inputHeight,
         ),
-        isFalse,
       );
-      expect(
-        EyeDetector.isPlausibleEyeFrame(
-          meanLuma: 248.0,
-          stdLuma: 15.0,
-          meanGrad: 8.0,
+      expect(clutterRes.isEye, isFalse);
+
+      // 4. Synthetic close-up closed eye (skin surround + horizontal lash crease) -> Eye
+      final closedEye = _nchwFromRgbBuilder((x, y) {
+        if (y >= 11 && y <= 13 && x >= 8 && x < 32) {
+          return const [55, 38, 32];
+        }
+        return const [195, 145, 115];
+      });
+      final closedRes = EyePresenceClassifier.classify(
+        EyePresenceClassifier.extractMetricsFromNchw(
+          closedEye,
+          width: EyeDetector.inputWidth,
+          height: EyeDetector.inputHeight,
         ),
-        isFalse,
       );
-      // Plausible textured eye frame
-      expect(
-        EyeDetector.isPlausibleEyeFrame(
-          meanLuma: 120.0,
-          stdLuma: 35.0,
-          meanGrad: 10.0,
+      expect(closedRes.isEye, isTrue);
+
+      // 5. Synthetic close-up open eye (skin surround + sclera + dark iris) -> Eye
+      final openEye = _nchwFromRgbBuilder((x, y) {
+        if (y >= 9 && y <= 14 && x >= 16 && x < 24) {
+          return const [40, 30, 25];
+        }
+        if (y >= 8 && y <= 15 && x >= 10 && x < 30) {
+          return const [235, 230, 225];
+        }
+        return const [195, 145, 115];
+      });
+      final openRes = EyePresenceClassifier.classify(
+        EyePresenceClassifier.extractMetricsFromNchw(
+          openEye,
+          width: EyeDetector.inputWidth,
+          height: EyeDetector.inputHeight,
         ),
-        isTrue,
       );
+      expect(openRes.isEye, isTrue);
     });
 
     test('classifyProbOpen EMA smoothing + hysteresis absorbs 1-frame noise spikes', () {
@@ -347,11 +399,11 @@ void main() {
         now = now.add(const Duration(milliseconds: 100));
       }
 
-      // Lose eye tracking (EyeState.unknown) for >= 350ms -> must NOT skip
+      // Lose eye tracking (EyeState.unknown) for >= 200ms -> must cancel & NOT skip
       expect(gestures.update(EyeState.unknown).gesture, isNull);
-      now = now.add(const Duration(milliseconds: 200));
-      expect(gestures.update(EyeState.unknown).gesture, isNull);
-      now = now.add(const Duration(milliseconds: 200));
+      now = now.add(const Duration(milliseconds: 100));
+      expect(gestures.update(EyeState.unknown).isCurrentlyClosed, isTrue);
+      now = now.add(const Duration(milliseconds: 100));
       final cancelled = gestures.update(EyeState.unknown);
       expect(cancelled.gesture, isNull);
       expect(cancelled.isCurrentlyClosed, isFalse);
@@ -369,9 +421,9 @@ void main() {
       expect(gestures.isClosed, isTrue);
 
       expect(gestures.update(EyeState.unknown).waitingForReopen, isTrue);
-      now = now.add(const Duration(milliseconds: 200));
+      now = now.add(const Duration(milliseconds: 100));
       expect(gestures.update(EyeState.unknown).waitingForReopen, isTrue);
-      now = now.add(const Duration(milliseconds: 200));
+      now = now.add(const Duration(milliseconds: 100));
       final cleared = gestures.update(EyeState.unknown);
       expect(cleared.waitingForReopen, isFalse);
       expect(cleared.gesture, isNull);

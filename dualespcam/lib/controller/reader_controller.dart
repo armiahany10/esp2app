@@ -31,6 +31,7 @@ class ReaderController extends ChangeNotifier {
     shortCloseMin: AppConfig.shortCloseMinDuration,
     closedConfirmDuration: AppConfig.closedConfirmDuration,
     openConfirmDuration: AppConfig.openConfirmDuration,
+    unknownCancelDuration: AppConfig.unknownCancelDuration,
     maxFrameStep: AppConfig.maxGestureFrameStep,
   );
 
