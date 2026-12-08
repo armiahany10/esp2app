@@ -1,29 +1,24 @@
 import 'package:flutter/material.dart';
-import 'screens/home.dart';
+import 'screens/home_screen.dart';
 
 void main() {
-  runApp(const DualEspCamApp());
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const EyeReaderApp());
 }
 
-class DualEspCamApp extends StatelessWidget {
-  const DualEspCamApp({super.key});
+class EyeReaderApp extends StatelessWidget {
+  const EyeReaderApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'DualEspCam',
+      title: 'Eye Reader',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        colorSchemeSeed: const Color(0xFF006D77),
-        brightness: Brightness.light,
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: const Color(0xFF006D77),
+        colorSchemeSeed: const Color(0xFF00897B),
         brightness: Brightness.dark,
       ),
-      themeMode: ThemeMode.system,
       home: const HomeScreen(),
     );
   }

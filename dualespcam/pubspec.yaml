@@ -1,20 +1,21 @@
 name: dualespcam
-description: "Dual ESP32-CAM viewer with hotspot management"
+description: "Eye-controlled dual ESP32-CAM document reader"
 publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.14.2
+  sdk: '>=3.5.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
-  permission_handler: ^11.3.0
-  wifi_iot: ^0.3.19+2
-  network_info_plus: ^4.0.0
-  multicast_dns: ^0.3.3+1
-  http: ^1.2.0
-  collection: ^1.18.0
+  http: ^1.2.2
+  tflite_flutter: ^0.12.1
+  image: ^4.3.0
+  flutter_tts: ^4.2.5
+  shared_preferences: ^2.3.0
+  wakelock_plus: ^1.2.8
+  app_settings: ^9.1.0
 
 dev_dependencies:
   flutter_test:
@@ -23,3 +24,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/models/

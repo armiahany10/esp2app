@@ -1,0 +1,198 @@
+import 'package:flutter/material.dart';
+import '../controller/reader_controller.dart';
+import '../models/app_settings.dart';
+
+class SettingsScreen extends StatefulWidget {
+  final ReaderController controller;
+
+  const SettingsScreen({super.key, required this.controller});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late ReadingLanguage _language;
+  late double _speechRate;
+  late double _confidence;
+  late bool _enhanceImages;
+  late TextEditingController _ocrKeyController;
+  late TextEditingController _eyeIpController;
+  late TextEditingController _docIpController;
+
+  @override
+  void initState() {
+    super.initState();
+    final current = widget.controller.settings;
+    _language = current.language;
+    _speechRate = current.speechRate.clamp(0.25, 0.85);
+    _confidence = current.confidenceThreshold.clamp(0.20, 0.85);
+    _enhanceImages = current.enhanceImages;
+    _ocrKeyController = TextEditingController(text: current.ocrApiKey);
+    _eyeIpController = TextEditingController(text: current.manualEyeIp);
+    _docIpController = TextEditingController(text: current.manualDocIp);
+  }
+
+  @override
+  void dispose() {
+    _ocrKeyController.dispose();
+    _eyeIpController.dispose();
+    _docIpController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final updated = widget.controller.settings.copyWith(
+      language: _language,
+      speechRate: _speechRate,
+      confidenceThreshold: _confidence,
+      enhanceImages: _enhanceImages,
+      ocrApiKey: _ocrKeyController.text.trim(),
+      manualEyeIp: _eyeIpController.text.trim(),
+      manualDocIp: _docIpController.text.trim(),
+    );
+
+    await widget.controller.updateSettings(updated);
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Settings'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            'Document & Voice Language',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<ReadingLanguage>(
+            segments: const [
+              ButtonSegment<ReadingLanguage>(
+                value: ReadingLanguage.english,
+                label: Text('English'),
+                icon: Icon(Icons.language),
+              ),
+              ButtonSegment<ReadingLanguage>(
+                value: ReadingLanguage.arabic,
+                label: Text('العربية'),
+                icon: Icon(Icons.translate),
+              ),
+            ],
+            selected: <ReadingLanguage>{_language},
+            onSelectionChanged: (selection) {
+              setState(() => _language = selection.first);
+            },
+          ),
+          const SizedBox(height: 20),
+
+          Text(
+            'Speech Rate: ${(_speechRate * 100).round()}%',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          Slider(
+            value: _speechRate,
+            min: 0.25,
+            max: 0.85,
+            divisions: 12,
+            label: '${(_speechRate * 100).round()}%',
+            onChanged: (v) => setState(() => _speechRate = v),
+          ),
+          const SizedBox(height: 12),
+
+          Text(
+            'Eye Detection Confidence: ${(_confidence * 100).round()}%',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          Slider(
+            value: _confidence,
+            min: 0.20,
+            max: 0.85,
+            divisions: 13,
+            label: '${(_confidence * 100).round()}%',
+            onChanged: (v) => setState(() => _confidence = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enhance Camera Quality'),
+            subtitle: const Text(
+              'Fix white glare, screen brightness & low contrast for both cameras',
+            ),
+            value: _enhanceImages,
+            onChanged: (v) => setState(() => _enhanceImages = v),
+          ),
+          const SizedBox(height: 16),
+
+          TextField(
+            controller: _ocrKeyController,
+            decoration: const InputDecoration(
+              labelText: 'OCR.space API Key',
+              border: OutlineInputBorder(),
+              prefixIcon: Icon(Icons.key),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          Text(
+            'Manual Camera IPs (optional fallback)',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _eyeIpController,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'Eye Camera IP (leave blank for auto-discovery)',
+              hintText: 'e.g. 192.168.43.50',
+              border: OutlineInputBorder(),
+              prefixIcon: Icon(Icons.visibility),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _docIpController,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'Doc Camera IP (leave blank for auto-discovery)',
+              hintText: 'e.g. 192.168.43.51',
+              border: OutlineInputBorder(),
+              prefixIcon: Icon(Icons.document_scanner_outlined),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          OutlinedButton.icon(
+            onPressed: widget.controller.openHotspotSettings,
+            icon: const Icon(Icons.wifi_tethering),
+            label: const Text('Open Phone Hotspot Settings'),
+          ),
+          const SizedBox(height: 20),
+
+          FilledButton.icon(
+            onPressed: _save,
+            icon: const Icon(Icons.save),
+            label: const Text('Save Settings'),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
