@@ -110,7 +110,7 @@ static esp_err_t stream_handler(httpd_req_t* req) {
       break;
     }
 
-    delay(10);
+    delay(50);
   }
 
   return res;

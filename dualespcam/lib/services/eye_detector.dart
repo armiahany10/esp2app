@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
@@ -20,6 +21,125 @@ class EyeDetectionResult {
   });
 }
 
+/// Persistent worker isolate that decodes, rotates, resizes, and packs JPEG
+/// frames into NCHW Float32 buffers without per-frame isolate spawn overhead.
+class _PreprocessWorker {
+  Isolate? _isolate;
+  SendPort? _workerPort;
+  ReceivePort? _receivePort;
+  Completer<void>? _readyCompleter;
+  final Map<int, Completer<({Float32List tensor, double meanLuma})?>> _pending =
+      {};
+  int _nextId = 0;
+  bool _closed = false;
+
+  bool get isRunning => !_closed && _workerPort != null;
+
+  Future<void> start() async {
+    if (_closed || _workerPort != null) return;
+    if (_readyCompleter != null) {
+      return _readyCompleter!.future;
+    }
+
+    final ready = Completer<void>();
+    _readyCompleter = ready;
+    final rx = ReceivePort();
+    _receivePort = rx;
+
+    rx.listen((dynamic message) {
+      if (message is SendPort) {
+        _workerPort = message;
+        if (!ready.isCompleted) ready.complete();
+        return;
+      }
+      if (message is (int, TransferableTypedData?, double)) {
+        final (id, tensorData, meanLuma) = message;
+        final completer = _pending.remove(id);
+        if (completer == null || completer.isCompleted) return;
+        if (tensorData == null) {
+          completer.complete(null);
+        } else {
+          final tensor = tensorData.materialize().asFloat32List();
+          completer.complete((tensor: tensor, meanLuma: meanLuma));
+        }
+      }
+    });
+
+    try {
+      _isolate = await Isolate.spawn(_workerEntry, rx.sendPort);
+      await ready.future;
+    } catch (e) {
+      if (!ready.isCompleted) ready.completeError(e);
+      await close();
+      rethrow;
+    }
+  }
+
+  Future<({Float32List tensor, double meanLuma})?> process(
+    Uint8List jpegBytes,
+    int rotationDegrees,
+  ) async {
+    final port = _workerPort;
+    if (_closed || port == null) return null;
+
+    final id = _nextId++;
+    final completer =
+        Completer<({Float32List tensor, double meanLuma})?>();
+    _pending[id] = completer;
+
+    port.send((
+      id,
+      TransferableTypedData.fromList([jpegBytes]),
+      rotationDegrees,
+    ));
+
+    return completer.future;
+  }
+
+  static void _workerEntry(SendPort mainPort) {
+    final workerRx = ReceivePort();
+    mainPort.send(workerRx.sendPort);
+
+    workerRx.listen((dynamic message) {
+      if (message == null) {
+        workerRx.close();
+        return;
+      }
+      if (message is (int, TransferableTypedData, int)) {
+        final (id, jpegData, rotationDegrees) = message;
+        final jpegBytes = jpegData.materialize().asUint8List();
+        final result = EyeDetector.preprocessToNchw(
+          jpegBytes,
+          rotationDegrees: rotationDegrees,
+        );
+        if (result == null) {
+          mainPort.send((id, null, 0.0));
+        } else {
+          mainPort.send((
+            id,
+            TransferableTypedData.fromList([result.tensor]),
+            result.meanLuma,
+          ));
+        }
+      }
+    });
+  }
+
+  Future<void> close() async {
+    _closed = true;
+    for (final completer in _pending.values) {
+      if (!completer.isCompleted) completer.complete(null);
+    }
+    _pending.clear();
+    _workerPort?.send(null);
+    _workerPort = null;
+    _receivePort?.close();
+    _receivePort = null;
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+  }
+}
+
 /// Runs the local single-eye PINTO0309/OCEC ONNX classifier (`ocec_s.onnx`)
 /// on incoming rotated JPEG frames from the eye ESP32-CAM.
 class EyeDetector {
@@ -28,12 +148,14 @@ class EyeDetector {
   static const List<int> inputShape = [1, 3, inputHeight, inputWidth];
 
   final OnnxRuntime _ort = OnnxRuntime();
+  final _PreprocessWorker _worker = _PreprocessWorker();
   OrtSession? _session;
   String _inputName = 'images';
   String _outputName = 'prob_open';
 
   EyeModelStatus _status = EyeModelStatus.uninitialized;
   String? _errorMessage;
+  double? _smoothedProbOpen;
   bool _wasClosed = false;
   bool _disposed = false;
 
@@ -55,6 +177,18 @@ class EyeDetector {
         return;
       }
 
+      try {
+        await _worker.start();
+      } catch (e) {
+        debugPrint('EyeDetector worker start warning (will fallback): $e');
+      }
+
+      if (_disposed) {
+        await _worker.close();
+        await session.close();
+        return;
+      }
+
       _session = session;
       _inputName = session.inputNames.isNotEmpty
           ? session.inputNames.first
@@ -64,7 +198,7 @@ class EyeDetector {
           : 'prob_open';
       _status = EyeModelStatus.ready;
       _errorMessage = null;
-      _wasClosed = false;
+      resetRuntimeState();
     } catch (e) {
       final msg = e.toString();
       final lower = msg.toLowerCase();
@@ -83,6 +217,7 @@ class EyeDetector {
   }
 
   void resetRuntimeState() {
+    _smoothedProbOpen = null;
     _wasClosed = false;
   }
 
@@ -134,13 +269,25 @@ class EyeDetector {
   }
 
   /// Maps OCEC's `prob_open` output (`0.0 = closed`, `1.0 = open`) to an
-  /// [EyeDetectionResult] with Schmitt-trigger hysteresis.
+  /// [EyeDetectionResult] using EMA smoothing and Schmitt-trigger hysteresis.
   EyeDetectionResult classifyProbOpen(
     double probOpen, {
     required double confidenceThreshold,
+    bool useSmoothing = true,
   }) {
-    final clampedOpen = probOpen.clamp(0.0, 1.0);
-    final probClosed = 1.0 - clampedOpen;
+    final clamped = probOpen.clamp(0.0, 1.0);
+    final double effectiveOpen;
+    if (useSmoothing) {
+      const alpha = AppConfig.probOpenEmaAlpha;
+      _smoothedProbOpen = _smoothedProbOpen == null
+          ? clamped
+          : (alpha * clamped + (1.0 - alpha) * _smoothedProbOpen!);
+      effectiveOpen = _smoothedProbOpen!;
+    } else {
+      effectiveOpen = clamped;
+    }
+
+    final probClosed = 1.0 - effectiveOpen;
 
     final enterThresh = confidenceThreshold.clamp(0.20, 0.85);
     final exitThresh = (enterThresh - 0.06).clamp(0.10, 0.79);
@@ -150,7 +297,7 @@ class EyeDetector {
 
     return EyeDetectionResult(
       state: isClosed ? EyeState.closed : EyeState.open,
-      confidence: isClosed ? probClosed : clampedOpen,
+      confidence: isClosed ? probClosed : effectiveOpen,
       label: isClosed ? 'Closed' : 'Open',
     );
   }
@@ -168,9 +315,11 @@ class EyeDetector {
       );
     }
 
-    final pre = await Isolate.run(
-      () => preprocessToNchw(jpegBytes, rotationDegrees: rotationDegrees),
-    );
+    final pre = _worker.isRunning
+        ? await _worker.process(jpegBytes, rotationDegrees)
+        : await Isolate.run(
+            () => preprocessToNchw(jpegBytes, rotationDegrees: rotationDegrees),
+          );
 
     if (_disposed || _session == null) {
       return const EyeDetectionResult(
@@ -181,7 +330,7 @@ class EyeDetector {
     }
 
     if (pre == null) {
-      _wasClosed = false;
+      resetRuntimeState();
       return const EyeDetectionResult(
         state: EyeState.unknown,
         confidence: 0.0,
@@ -190,7 +339,7 @@ class EyeDetector {
     }
 
     if (pre.meanLuma < 8.0 || pre.meanLuma > 250.0) {
-      _wasClosed = false;
+      resetRuntimeState();
       return const EyeDetectionResult(
         state: EyeState.unknown,
         confidence: 0.0,
@@ -206,7 +355,7 @@ class EyeDetector {
       final outTensor = outputs[_outputName] ?? outputs.values.first;
       final flat = await outTensor.asFlattenedList();
       if (flat.isEmpty) {
-        _wasClosed = false;
+        resetRuntimeState();
         return const EyeDetectionResult(
           state: EyeState.unknown,
           confidence: 0.0,
@@ -230,6 +379,7 @@ class EyeDetector {
 
   Future<void> dispose() async {
     _disposed = true;
+    await _worker.close();
     await _session?.close();
     _session = null;
   }

@@ -82,11 +82,12 @@ class TtsService {
   }
 
   Future<void> stop() async {
-    _completeActive();
     try {
       await _tts.stop();
     } catch (e) {
       debugPrint('TTS stop error: $e');
+    } finally {
+      _completeActive();
     }
   }
 

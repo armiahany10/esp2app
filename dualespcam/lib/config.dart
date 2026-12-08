@@ -16,12 +16,15 @@ class AppConfig {
   static String idUrl(String ip) => 'http://$ip:$defaultHttpPort$idPath';
 
   static const Duration longCloseDuration = Duration(milliseconds: 3000);
-  static const Duration shortCloseMinDuration = Duration(milliseconds: 1000);
-  static const Duration shortCloseMaxDuration = Duration(milliseconds: 2500);
+  static const Duration shortCloseMinDuration = Duration(milliseconds: 800);
+  static const Duration shortCloseMaxDuration = Duration(milliseconds: 2950);
+  static const int closedConfirmFrames = 2;
   static const int openConfirmFrames = 2;
 
-  static const Duration eyeInferenceInterval = Duration(milliseconds: 120);
+  static const Duration eyeInferenceInterval = Duration(milliseconds: 90);
+  static const Duration eyeFrameStaleTimeout = Duration(milliseconds: 700);
   static const Duration discoveryRetryInterval = Duration(seconds: 6);
+  static const double probOpenEmaAlpha = 0.65;
 
   static const int defaultEyeRotationDegrees = 90;
 

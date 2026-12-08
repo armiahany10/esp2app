@@ -29,6 +29,7 @@ class ReaderController extends ChangeNotifier {
     longCloseDuration: AppConfig.longCloseDuration,
     shortCloseMin: AppConfig.shortCloseMinDuration,
     shortCloseMax: AppConfig.shortCloseMaxDuration,
+    closedConfirmFrames: AppConfig.closedConfirmFrames,
     openConfirmFrames: AppConfig.openConfirmFrames,
   );
 
@@ -61,6 +62,8 @@ class ReaderController extends ChangeNotifier {
   Timer? _eyeInferenceTimer;
   Timer? _discoveryRetryTimer;
   bool _inferenceBusy = false;
+  int _lastProcessedEyeSeq = -1;
+  DateTime? _lastInferenceStartedAt;
   bool _disposed = false;
   int _readingSessionId = 0;
 
@@ -85,6 +88,7 @@ class ReaderController extends ChangeNotifier {
         if (_disposed) return;
         eyeFrame = frame;
         notifyListeners();
+        _maybeRunEyeInference();
       }),
     );
 
@@ -117,8 +121,8 @@ class ReaderController extends ChangeNotifier {
     await discoverAndConnect();
 
     _eyeInferenceTimer = Timer.periodic(
-      AppConfig.eyeInferenceInterval,
-      (_) => _runEyeTick(),
+      const Duration(milliseconds: 120),
+      (_) => _onEyeWatchdogTick(),
     );
 
     _discoveryRetryTimer = Timer.periodic(
@@ -179,6 +183,10 @@ class ReaderController extends ChangeNotifier {
     eyeIp = null;
     docIp = null;
     eyeFrame = null;
+    _lastProcessedEyeSeq = -1;
+    holdProgress = 0.0;
+    _gestureDetector.reset();
+    eyeDetector.resetRuntimeState();
     if (phase == ReaderPhase.live) {
       docFrame = null;
     }
@@ -186,13 +194,59 @@ class ReaderController extends ChangeNotifier {
     await discoverAndConnect();
   }
 
+  void _onEyeWatchdogTick() {
+    if (_disposed) return;
+    final lastAt = eyeStream.lastFrameAt;
+    if (lastAt != null) {
+      final age = DateTime.now().difference(lastAt);
+      if (age > AppConfig.eyeFrameStaleTimeout) {
+        if (_gestureDetector.isClosed ||
+            holdProgress > 0.0 ||
+            lastEyeDetection.state != EyeState.unknown) {
+          _gestureDetector.reset();
+          eyeDetector.resetRuntimeState();
+          holdProgress = 0.0;
+          lastEyeDetection = const EyeDetectionResult(
+            state: EyeState.unknown,
+            confidence: 0.0,
+            label: 'Stream stalled',
+          );
+          notifyListeners();
+        }
+        return;
+      }
+    }
+    _maybeRunEyeInference();
+  }
+
+  void _maybeRunEyeInference() {
+    if (_disposed || _inferenceBusy || !eyeDetector.isReady) return;
+    if (eyeStream.lastFrame == null ||
+        eyeStream.frameSeq == _lastProcessedEyeSeq) {
+      return;
+    }
+    final startedAt = _lastInferenceStartedAt;
+    if (startedAt != null &&
+        DateTime.now().difference(startedAt) < AppConfig.eyeInferenceInterval) {
+      return;
+    }
+    unawaited(_runEyeTick());
+  }
+
   Future<void> _runEyeTick() async {
     if (_disposed || _inferenceBusy) return;
     if (!eyeDetector.isReady) return;
     final frame = eyeStream.lastFrame;
-    if (frame == null) return;
+    final seq = eyeStream.frameSeq;
+    if (frame == null || seq == _lastProcessedEyeSeq) return;
 
     _inferenceBusy = true;
+    _lastProcessedEyeSeq = seq;
+    _lastInferenceStartedAt = DateTime.now();
+
+    EyeGesture? triggeredGesture;
+    final phaseAtTick = phase;
+
     try {
       final detection = await eyeDetector.detect(
         frame,
@@ -211,28 +265,31 @@ class ReaderController extends ChangeNotifier {
 
       final update = _gestureDetector.update(detection.state);
       holdProgress = update.holdProgress;
+      triggeredGesture = update.gesture;
       notifyListeners();
-
-      if (update.gesture == EyeGesture.longClose) {
-        if (phase == ReaderPhase.live) {
-          HapticFeedback.heavyImpact();
-          SystemSound.play(SystemSoundType.click);
-          await startReading();
-        } else if (phase == ReaderPhase.reading) {
-          HapticFeedback.heavyImpact();
-          SystemSound.play(SystemSoundType.click);
-          await stopReading();
-        }
-      } else if (update.gesture == EyeGesture.shortClose) {
-        if (phase == ReaderPhase.reading) {
-          HapticFeedback.mediumImpact();
-          await skipParagraph();
-        }
-      }
     } catch (e) {
       debugPrint('Eye inference tick error: $e');
     } finally {
       _inferenceBusy = false;
+    }
+
+    if (_disposed || triggeredGesture == null) return;
+
+    if (triggeredGesture == EyeGesture.longClose) {
+      if (phaseAtTick == ReaderPhase.live) {
+        HapticFeedback.heavyImpact();
+        SystemSound.play(SystemSoundType.click);
+        unawaited(startReading());
+      } else if (phaseAtTick == ReaderPhase.reading) {
+        HapticFeedback.heavyImpact();
+        SystemSound.play(SystemSoundType.click);
+        unawaited(stopReading());
+      }
+    } else if (triggeredGesture == EyeGesture.shortClose) {
+      if (phaseAtTick == ReaderPhase.reading) {
+        HapticFeedback.mediumImpact();
+        unawaited(skipParagraph());
+      }
     }
   }
 
@@ -283,7 +340,9 @@ class ReaderController extends ChangeNotifier {
         lastCaptureHadNoText = true;
         statusBanner = null;
         phase = ReaderPhase.live;
-        _gestureDetector.reset(requireReopen: _gestureDetector.isClosed);
+        _gestureDetector.reset(
+          requireReopen: lastEyeDetection.state == EyeState.closed,
+        );
         if (docIp != null) {
           docStream.start(AppConfig.streamUrl(docIp!));
         }
@@ -307,7 +366,9 @@ class ReaderController extends ChangeNotifier {
       phase = ReaderPhase.reading;
 
       // Require eye reopening before accepting the next gesture if still closed.
-      _gestureDetector.reset(requireReopen: _gestureDetector.isClosed);
+      _gestureDetector.reset(
+        requireReopen: lastEyeDetection.state == EyeState.closed,
+      );
       notifyListeners();
 
       await _ttsService.configure(
@@ -321,7 +382,9 @@ class ReaderController extends ChangeNotifier {
       errorMessage = e.toString();
       statusBanner = null;
       phase = ReaderPhase.live;
-      _gestureDetector.reset(requireReopen: _gestureDetector.isClosed);
+      _gestureDetector.reset(
+        requireReopen: lastEyeDetection.state == EyeState.closed,
+      );
       if (docIp != null) {
         docStream.start(AppConfig.streamUrl(docIp!));
       }
@@ -372,7 +435,9 @@ class ReaderController extends ChangeNotifier {
     statusBanner = null;
     phase = ReaderPhase.live;
     holdProgress = 0.0;
-    _gestureDetector.reset(requireReopen: _gestureDetector.isClosed);
+    _gestureDetector.reset(
+      requireReopen: lastEyeDetection.state == EyeState.closed,
+    );
 
     if (docIp != null) {
       docStream.start(AppConfig.streamUrl(docIp!));

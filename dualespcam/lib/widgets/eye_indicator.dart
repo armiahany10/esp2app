@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../config.dart';
 import '../controller/reader_controller.dart';
 import '../logic/eye_gesture_detector.dart';
 import '../services/eye_detector.dart';
@@ -24,7 +25,7 @@ class EyeIndicator extends StatelessWidget {
     final stateColor = _stateColor();
     final hint = switch (phase) {
       ReaderPhase.live => 'Close 3s → START',
-      ReaderPhase.reading => '1–2s SKIP • 3s STOP',
+      ReaderPhase.reading => '1s SKIP • 3s STOP',
       ReaderPhase.processing => 'Reading page...',
     };
 
@@ -115,9 +116,12 @@ class EyeIndicator extends StatelessWidget {
           ? Colors.redAccent
           : Colors.greenAccent;
     }
+    final longMs = AppConfig.longCloseDuration.inMilliseconds;
+    final skipMin = AppConfig.shortCloseMinDuration.inMilliseconds / longMs;
+    final skipMax = AppConfig.shortCloseMaxDuration.inMilliseconds / longMs;
     if (phase == ReaderPhase.reading &&
-        holdProgress >= 0.33 &&
-        holdProgress <= 0.84) {
+        holdProgress >= skipMin &&
+        holdProgress <= skipMax) {
       return Colors.amberAccent;
     }
     return Colors.lightBlueAccent;

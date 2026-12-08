@@ -23,11 +23,15 @@ class MjpegStreamClient {
 
   StreamConnectionStatus _status = StreamConnectionStatus.stopped;
   Uint8List? _lastFrame;
+  int _frameSeq = 0;
+  DateTime? _lastFrameAt;
 
   Stream<Uint8List> get frameStream => _frameController.stream;
   Stream<StreamConnectionStatus> get statusStream => _statusController.stream;
   StreamConnectionStatus get status => _status;
   Uint8List? get lastFrame => _lastFrame;
+  int get frameSeq => _frameSeq;
+  DateTime? get lastFrameAt => _lastFrameAt;
 
   void start(String url) {
     if (_disposed) return;
@@ -129,6 +133,7 @@ class MjpegStreamClient {
           return;
         }
 
+        Uint8List? latestFrame;
         while (true) {
           final soi = _findMarker(buffer, 0xFF, 0xD8, 0);
           if (soi == -1) {
@@ -151,15 +156,19 @@ class MjpegStreamClient {
           }
 
           final frameEnd = eoi + 2;
-          final frameBytes = Uint8List.fromList(buffer.sublist(0, frameEnd));
+          latestFrame = Uint8List.fromList(buffer.sublist(0, frameEnd));
           buffer.removeRange(0, frameEnd);
+        }
 
-          _lastFrame = frameBytes;
+        if (latestFrame != null) {
+          _lastFrame = latestFrame;
+          _frameSeq++;
+          _lastFrameAt = DateTime.now();
           if (_status != StreamConnectionStatus.streaming) {
             _setStatus(StreamConnectionStatus.streaming);
           }
           if (!_frameController.isClosed) {
-            _frameController.add(frameBytes);
+            _frameController.add(latestFrame);
           }
         }
       },
