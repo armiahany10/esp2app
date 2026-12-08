@@ -4,11 +4,13 @@ import '../controller/reader_controller.dart';
 import '../logic/eye_gesture_detector.dart';
 import '../services/eye_detector.dart';
 
-/// Displays the live eye classification, hold progress ring, and gesture hint.
+/// Displays the live eye classification, live seconds counter, hold ring, and gesture hint.
 class EyeIndicator extends StatelessWidget {
   final EyeDetectionResult detection;
   final EyeModelStatus modelStatus;
   final double holdProgress;
+  final Duration closedDuration;
+  final bool waitingForReopen;
   final ReaderPhase phase;
 
   const EyeIndicator({
@@ -16,6 +18,8 @@ class EyeIndicator extends StatelessWidget {
     required this.detection,
     required this.modelStatus,
     required this.holdProgress,
+    this.closedDuration = Duration.zero,
+    this.waitingForReopen = false,
     required this.phase,
   });
 
@@ -23,11 +27,33 @@ class EyeIndicator extends StatelessWidget {
   Widget build(BuildContext context) {
     final ringColor = _ringColor();
     final stateColor = _stateColor();
-    final hint = switch (phase) {
-      ReaderPhase.live => 'Close 3s → START',
-      ReaderPhase.reading => '1s SKIP • 3s STOP',
-      ReaderPhase.processing => 'Reading page...',
-    };
+    final String hint;
+    if (waitingForReopen) {
+      hint = 'Reopen to reset';
+    } else if (phase == ReaderPhase.reading &&
+        closedDuration >= AppConfig.shortCloseMinDuration) {
+      hint = 'Release → SKIP';
+    } else {
+      hint = switch (phase) {
+        ReaderPhase.live => 'Close 3s → START',
+        ReaderPhase.reading => '1s SKIP • 3s STOP',
+        ReaderPhase.processing => 'Reading page...',
+      };
+    }
+
+    final String topText;
+    if (modelStatus != EyeModelStatus.ready) {
+      topText = _modelLabel();
+    } else if (waitingForReopen) {
+      topText = 'Open eye...';
+    } else if (closedDuration > Duration.zero) {
+      final secs = (closedDuration.inMilliseconds / 1000.0).toStringAsFixed(1);
+      final target =
+          (AppConfig.longCloseDuration.inMilliseconds / 1000.0).toStringAsFixed(1);
+      topText = '${secs}s / ${target}s';
+    } else {
+      topText = '${detection.label} ${(detection.confidence * 100).round()}%';
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -66,9 +92,7 @@ class EyeIndicator extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  modelStatus == EyeModelStatus.ready
-                      ? '${detection.label} ${(detection.confidence * 100).round()}%'
-                      : _modelLabel(),
+                  topText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -111,17 +135,13 @@ class EyeIndicator extends StatelessWidget {
   }
 
   Color _ringColor() {
-    if (holdProgress >= 0.99) {
+    if (waitingForReopen || holdProgress >= 0.99) {
       return phase == ReaderPhase.reading
           ? Colors.redAccent
           : Colors.greenAccent;
     }
-    final longMs = AppConfig.longCloseDuration.inMilliseconds;
-    final skipMin = AppConfig.shortCloseMinDuration.inMilliseconds / longMs;
-    final skipMax = AppConfig.shortCloseMaxDuration.inMilliseconds / longMs;
     if (phase == ReaderPhase.reading &&
-        holdProgress >= skipMin &&
-        holdProgress <= skipMax) {
+        closedDuration >= AppConfig.shortCloseMinDuration) {
       return Colors.amberAccent;
     }
     return Colors.lightBlueAccent;

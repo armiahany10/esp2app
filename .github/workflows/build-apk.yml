@@ -57,6 +57,10 @@ jobs:
         working-directory: dualespcam
         run: flutter pub get
 
+      - name: Run unit tests
+        working-directory: dualespcam
+        run: flutter test
+
       - name: Build release APK
         working-directory: dualespcam
         run: >

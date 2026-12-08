@@ -5,6 +5,17 @@ import 'package:dualespcam/services/eye_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+EyeGestureDetector _makeDetector(DateTime Function() clock) {
+  return EyeGestureDetector(
+    longCloseDuration: AppConfig.longCloseDuration,
+    shortCloseMin: AppConfig.shortCloseMinDuration,
+    closedConfirmDuration: AppConfig.closedConfirmDuration,
+    openConfirmDuration: AppConfig.openConfirmDuration,
+    maxFrameStep: AppConfig.maxGestureFrameStep,
+    clock: clock,
+  );
+}
+
 void main() {
   group('OCEC EyeDetector preprocessing & classification', () {
     test('preprocessToNchw rotates 90 deg CW and packs NCHW RGB [0..1]', () {
@@ -55,7 +66,6 @@ void main() {
       expect(openRes.state, EyeState.open);
       expect(openRes.label, 'Open');
 
-      // Two closed frames drive smoothed probOpen down cleanly
       final closed1 = detector.classifyProbOpen(
         0.10,
         confidenceThreshold: 0.50,
@@ -83,17 +93,10 @@ void main() {
     });
   });
 
-  group('EyeGestureDetector timing guarantees', () {
-    test('ignores single-frame closed flicker and alternating noise', () {
+  group('EyeGestureDetector time-based 3s counter guarantees', () {
+    test('ignores alternating closed/open noise without advancing hold', () {
       DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
-      final gestures = EyeGestureDetector(
-        longCloseDuration: AppConfig.longCloseDuration,
-        shortCloseMin: AppConfig.shortCloseMinDuration,
-        shortCloseMax: AppConfig.shortCloseMaxDuration,
-        closedConfirmFrames: AppConfig.closedConfirmFrames,
-        openConfirmFrames: AppConfig.openConfirmFrames,
-        clock: () => now,
-      );
+      final gestures = _makeDetector(() => now);
 
       for (int i = 0; i < 40; i++) {
         final state = i.isEven ? EyeState.closed : EyeState.open;
@@ -101,89 +104,146 @@ void main() {
         expect(upd.gesture, isNull);
         expect(upd.isCurrentlyClosed, isFalse);
         expect(upd.holdProgress, 0.0);
+        expect(upd.closedDuration, Duration.zero);
         now = now.add(const Duration(milliseconds: 120));
       }
     });
 
-    test('measures true closed duration without reopen-debounce inflation', () {
-      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
-      final gestures = EyeGestureDetector(
-        longCloseDuration: AppConfig.longCloseDuration,
-        shortCloseMin: AppConfig.shortCloseMinDuration,
-        shortCloseMax: AppConfig.shortCloseMaxDuration,
-        closedConfirmFrames: AppConfig.closedConfirmFrames,
-        openConfirmFrames: AppConfig.openConfirmFrames,
-        clock: () => now,
-      );
+    test('triggers longClose accurately at both 5 FPS and 12 FPS', () {
+      // ~5 FPS (200ms/frame) -> 15 steps = 3000ms
+      DateTime now5 = DateTime(2026, 1, 1, 12, 0, 0);
+      final g5 = _makeDetector(() => now5);
+      for (int i = 0; i < 15; i++) {
+        final upd = g5.update(EyeState.closed);
+        expect(upd.gesture, isNull);
+        now5 = now5.add(const Duration(milliseconds: 200));
+      }
+      final trigger5 = g5.update(EyeState.closed);
+      expect(trigger5.gesture, EyeGesture.longClose);
+      expect(trigger5.waitingForReopen, isTrue);
 
-      // 600ms closed (< 800ms min), followed by 2x 150ms open frames (total wall time 900ms).
-      // True closed duration is 600ms -> must NOT falsely fire shortClose.
+      // ~12 FPS (85ms/frame) -> 35 steps = 2975ms (<3s), 36th = 3060ms
+      DateTime now12 = DateTime(2026, 1, 1, 12, 0, 0);
+      final g12 = _makeDetector(() => now12);
+      for (int i = 0; i < 36; i++) {
+        final upd = g12.update(EyeState.closed);
+        expect(upd.gesture, isNull);
+        now12 = now12.add(const Duration(milliseconds: 85));
+      }
+      final trigger12 = g12.update(EyeState.closed);
+      expect(trigger12.gesture, EyeGesture.longClose);
+    });
+
+    test('caps Wi-Fi frame stall step so stalls never wipe or fake 3.0s hold', () {
+      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
+      final gestures = _makeDetector(() => now);
+
+      // Build 2.0s of closed hold (21 frames at 100ms)
+      for (int i = 0; i < 21; i++) {
+        expect(gestures.update(EyeState.closed).gesture, isNull);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+
+      // 1.2s Wi-Fi stall -> caps step to 350ms (total 2.35s, NOT >= 3.0s)
+      now = now.add(const Duration(milliseconds: 1100)); // +100 already added = 1200ms
+      final afterStall = gestures.update(EyeState.closed);
+      expect(afterStall.gesture, isNull);
+      expect(afterStall.isCurrentlyClosed, isTrue);
+      expect(afterStall.closedDuration, const Duration(milliseconds: 2350));
+
+      // Resume normal 100ms frames for 650ms -> reaches 3.0s cleanly
       for (int i = 0; i < 6; i++) {
+        now = now.add(const Duration(milliseconds: 100));
         expect(gestures.update(EyeState.closed).gesture, isNull);
-        now = now.add(const Duration(milliseconds: 120));
       }
-      now = now.add(const Duration(milliseconds: 30)); // 750ms
-      expect(gestures.update(EyeState.open).gesture, isNull);
-      now = now.add(const Duration(milliseconds: 150)); // 900ms
-      expect(gestures.update(EyeState.open).gesture, isNull);
-
-      // Now close for 960ms (>= 800ms min), then 2 open frames -> MUST fire shortClose.
-      for (int i = 0; i < 9; i++) {
-        expect(gestures.update(EyeState.closed).gesture, isNull);
-        now = now.add(const Duration(milliseconds: 120));
-      }
-      expect(gestures.update(EyeState.open).gesture, isNull);
-      now = now.add(const Duration(milliseconds: 120));
-      expect(gestures.update(EyeState.open).gesture, EyeGesture.shortClose);
+      now = now.add(const Duration(milliseconds: 100));
+      final done = gestures.update(EyeState.closed);
+      expect(done.gesture, EyeGesture.longClose);
     });
 
-    test('has no dead zone below 3.0s and absorbs 1-frame open glitch during hold', () {
+    test('brief <350ms open flicker mid-hold does not abort hold or inflate closed time', () {
       DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
-      final gestures = EyeGestureDetector(
-        longCloseDuration: AppConfig.longCloseDuration,
-        shortCloseMin: AppConfig.shortCloseMinDuration,
-        shortCloseMax: AppConfig.shortCloseMaxDuration,
-        closedConfirmFrames: AppConfig.closedConfirmFrames,
-        openConfirmFrames: AppConfig.openConfirmFrames,
-        clock: () => now,
-      );
+      final gestures = _makeDetector(() => now);
 
-      // 2.7s closed + reopen -> fires shortClose (no dead zone between 2.5s and 3.0s)
-      for (int i = 0; i < 23; i++) {
-        expect(gestures.update(EyeState.closed).gesture, isNull);
-        now = now.add(const Duration(milliseconds: 120));
-      }
-      expect(gestures.update(EyeState.open).gesture, isNull);
-      now = now.add(const Duration(milliseconds: 120));
-      expect(gestures.update(EyeState.open).gesture, EyeGesture.shortClose);
-
-      // Long close with a 1-frame open glitch at 1.5s -> still fires longClose at >= 3.0s
-      EyeGesture? emitted;
-      for (int i = 0; i < 28; i++) {
-        final state = (i == 13) ? EyeState.open : EyeState.closed;
-        final upd = gestures.update(state);
-        if (upd.gesture != null) emitted = upd.gesture;
-        now = now.add(const Duration(milliseconds: 120));
-      }
-      expect(emitted, EyeGesture.longClose);
-    });
-
-    test('reset aborts active hold cleanly (stale stream protection)', () {
-      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
-      final gestures = EyeGestureDetector(clock: () => now);
-
-      for (int i = 0; i < 10; i++) {
+      // 2.0s closed
+      for (int i = 0; i < 21; i++) {
         gestures.update(EyeState.closed);
-        now = now.add(const Duration(milliseconds: 120));
+        now = now.add(const Duration(milliseconds: 100));
+      }
+
+      // 200ms open flicker (< 350ms openConfirmDuration)
+      final o1 = gestures.update(EyeState.open);
+      expect(o1.gesture, isNull);
+      expect(o1.isCurrentlyClosed, isTrue);
+      expect(o1.closedDuration, const Duration(milliseconds: 2000));
+
+      now = now.add(const Duration(milliseconds: 150));
+      final o2 = gestures.update(EyeState.open);
+      expect(o2.gesture, isNull);
+      expect(o2.isCurrentlyClosed, isTrue);
+
+      // Resuming closed resets _lastClosedSampleAt without adding open-glitch time
+      now = now.add(const Duration(milliseconds: 100));
+      final resumed = gestures.update(EyeState.closed);
+      expect(resumed.gesture, isNull);
+      expect(resumed.closedDuration, const Duration(milliseconds: 2000));
+
+      // Need full remaining 1.0s of closed frames to reach 3.0s
+      for (int i = 0; i < 9; i++) {
+        now = now.add(const Duration(milliseconds: 100));
+        expect(gestures.update(EyeState.closed).gesture, isNull);
+      }
+      now = now.add(const Duration(milliseconds: 100));
+      expect(gestures.update(EyeState.closed).gesture, EyeGesture.longClose);
+    });
+
+    test('shortClose has zero dead zone below 3s and ignores 600ms blinks', () {
+      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
+      final gestures = _makeDetector(() => now);
+
+      // 600ms blink + 400ms open -> ignored
+      for (int i = 0; i < 7; i++) {
+        gestures.update(EyeState.closed);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+      expect(gestures.update(EyeState.open).gesture, isNull);
+      now = now.add(const Duration(milliseconds: 400));
+      expect(gestures.update(EyeState.open).gesture, isNull);
+
+      // 2.7s closed (zero dead zone!) + 400ms open -> shortClose
+      for (int i = 0; i < 28; i++) {
+        expect(gestures.update(EyeState.closed).gesture, isNull);
+        now = now.add(const Duration(milliseconds: 100));
+      }
+      expect(gestures.update(EyeState.open).gesture, isNull);
+      now = now.add(const Duration(milliseconds: 200));
+      expect(gestures.update(EyeState.open).gesture, isNull);
+      now = now.add(const Duration(milliseconds: 200));
+      expect(gestures.update(EyeState.open).gesture, EyeGesture.shortClose);
+    });
+
+    test('waitingForReopen clears only after >=350ms of open frames', () {
+      DateTime now = DateTime(2026, 1, 1, 12, 0, 0);
+      final gestures = _makeDetector(() => now);
+
+      for (int i = 0; i < 31; i++) {
+        gestures.update(EyeState.closed);
+        now = now.add(const Duration(milliseconds: 100));
       }
       expect(gestures.isClosed, isTrue);
 
-      gestures.reset();
-      expect(gestures.isClosed, isFalse);
+      final openStart = gestures.update(EyeState.open);
+      expect(openStart.waitingForReopen, isTrue);
 
-      final upd = gestures.update(EyeState.open);
-      expect(upd.gesture, isNull);
-      expect(upd.holdProgress, 0.0);
+      now = now.add(const Duration(milliseconds: 200));
+      final openMid = gestures.update(EyeState.open);
+      expect(openMid.waitingForReopen, isTrue);
+
+      now = now.add(const Duration(milliseconds: 200));
+      final openDone = gestures.update(EyeState.open);
+      expect(openDone.waitingForReopen, isFalse);
+      expect(openDone.holdProgress, 0.0);
+      expect(gestures.isClosed, isFalse);
     });
   });
 }

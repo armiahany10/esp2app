@@ -14,20 +14,35 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ReaderController _controller = ReaderController();
   bool _hideModelBanner = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller.init();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        _controller.onAppResumed();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        _controller.onAppPaused();
+    }
   }
 
   Future<void> _openSettings() async {
@@ -120,16 +135,23 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: Column(
                             children: [
                               Expanded(
-                                child: CameraView(
-                                  title: 'Eye',
-                                  frame: _controller.eyeFrame,
-                                  status: _controller.eyeStatus,
-                                  ip: _controller.eyeIp,
-                                  compact: true,
-                                  quarterTurns:
-                                      (_controller.settings.eyeRotationDegrees ~/
+                                child: GestureDetector(
+                                  onTap: _controller.cycleEyeRotation,
+                                  child: Tooltip(
+                                    message: 'Tap to rotate eye view 90°',
+                                    child: CameraView(
+                                      title:
+                                          'Eye ${_controller.settings.eyeRotationDegrees}°',
+                                      frame: _controller.eyeFrame,
+                                      status: _controller.eyeStatus,
+                                      ip: _controller.eyeIp,
+                                      compact: true,
+                                      quarterTurns: (_controller
+                                                  .settings.eyeRotationDegrees ~/
                                               90) %
                                           4,
+                                    ),
+                                  ),
                                 ),
                               ),
                               const SizedBox(height: 4),
@@ -137,6 +159,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 detection: _controller.lastEyeDetection,
                                 modelStatus: _controller.eyeDetector.status,
                                 holdProgress: _controller.holdProgress,
+                                closedDuration: _controller.closedDuration,
+                                waitingForReopen: _controller.waitingForReopen,
                                 phase: _controller.phase,
                               ),
                             ],
@@ -157,6 +181,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       currentParagraphIndex: _controller.currentParagraphIndex,
                       lastCaptureHadNoText: _controller.lastCaptureHadNoText,
                       language: _controller.settings.language,
+                      onParagraphTap: _controller.jumpToParagraph,
                     ),
                   ),
 

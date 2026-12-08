@@ -21,40 +21,39 @@ class EyeGestureUpdate {
   });
 }
 
-/// Pure-Dart state machine that turns eye open/closed samples into
-/// [EyeGesture.longClose] (3s hold) and [EyeGesture.shortClose] (0.8–2.95s + reopen).
+/// Pure-Dart, FPS-independent state machine that turns eye open/closed samples
+/// into [EyeGesture.longClose] (3s accumulated hold) and
+/// [EyeGesture.shortClose] (0.8s to <3.0s hold + confirmed reopen).
 class EyeGestureDetector {
   final Duration longCloseDuration;
   final Duration shortCloseMin;
-  final Duration shortCloseMax;
-  final int closedConfirmFrames;
-  final int openConfirmFrames;
+  final Duration closedConfirmDuration;
+  final Duration openConfirmDuration;
+  final Duration maxFrameStep;
   final DateTime Function() _clock;
 
-  DateTime? _pendingClosedSince;
-  int _consecutiveClosedFrames = 0;
-  DateTime? _closedSince;
-  DateTime? _lastClosedAt;
-  int _consecutiveOpenFrames = 0;
+  Duration _closedElapsed = Duration.zero;
+  bool _holdConfirmed = false;
+  DateTime? _lastClosedSampleAt;
+  DateTime? _openSince;
   bool _waitingForReopen = false;
 
   EyeGestureDetector({
     this.longCloseDuration = const Duration(milliseconds: 3000),
     this.shortCloseMin = const Duration(milliseconds: 800),
-    this.shortCloseMax = const Duration(milliseconds: 2950),
-    this.closedConfirmFrames = 2,
-    this.openConfirmFrames = 2,
+    this.closedConfirmDuration = const Duration(milliseconds: 150),
+    this.openConfirmDuration = const Duration(milliseconds: 350),
+    this.maxFrameStep = const Duration(milliseconds: 350),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
-  bool get isClosed => _closedSince != null || _waitingForReopen;
+  bool get isClosed => _holdConfirmed || _waitingForReopen;
 
   void reset({bool requireReopen = false}) {
-    _pendingClosedSince = null;
-    _consecutiveClosedFrames = 0;
-    _closedSince = null;
-    _lastClosedAt = null;
-    _consecutiveOpenFrames = 0;
+    _closedElapsed = Duration.zero;
+    _holdConfirmed = false;
+    _lastClosedSampleAt = null;
+    _openSince = null;
     _waitingForReopen = requireReopen;
   }
 
@@ -62,9 +61,8 @@ class EyeGestureDetector {
     final now = _clock();
 
     if (state == EyeState.closed) {
-      _consecutiveOpenFrames = 0;
-
       if (_waitingForReopen) {
+        _openSince = null;
         return EyeGestureUpdate(
           gesture: null,
           holdProgress: 1.0,
@@ -74,10 +72,23 @@ class EyeGestureDetector {
         );
       }
 
-      if (_closedSince == null) {
-        _pendingClosedSince ??= now;
-        _consecutiveClosedFrames++;
-        if (_consecutiveClosedFrames < closedConfirmFrames) {
+      if (_openSince != null) {
+        // Resumed from a brief (< openConfirmDuration) open glitch; do not
+        // add the open-glitch gap into closed time.
+        _openSince = null;
+        _lastClosedSampleAt = now;
+      } else if (_lastClosedSampleAt != null) {
+        final rawDt = now.difference(_lastClosedSampleAt!);
+        if (rawDt > Duration.zero) {
+          _closedElapsed += rawDt > maxFrameStep ? maxFrameStep : rawDt;
+        }
+        _lastClosedSampleAt = now;
+      } else {
+        _lastClosedSampleAt = now;
+      }
+
+      if (!_holdConfirmed) {
+        if (_closedElapsed < closedConfirmDuration) {
           return const EyeGestureUpdate(
             gesture: null,
             holdProgress: 0.0,
@@ -86,45 +97,54 @@ class EyeGestureDetector {
             waitingForReopen: false,
           );
         }
-        _closedSince = _pendingClosedSince;
-        _pendingClosedSince = null;
+        _holdConfirmed = true;
       }
 
-      _lastClosedAt = now;
-      final elapsed = now.difference(_closedSince!);
-
-      if (elapsed >= longCloseDuration) {
+      if (_closedElapsed >= longCloseDuration) {
         _waitingForReopen = true;
-        _closedSince = null;
-        _lastClosedAt = null;
-        _consecutiveClosedFrames = 0;
+        _closedElapsed = Duration.zero;
+        _holdConfirmed = false;
+        _lastClosedSampleAt = null;
+        _openSince = null;
         return EyeGestureUpdate(
           gesture: EyeGesture.longClose,
           holdProgress: 1.0,
-          closedDuration: elapsed,
+          closedDuration: longCloseDuration,
           isCurrentlyClosed: true,
           waitingForReopen: true,
         );
       }
 
       final progress =
-          (elapsed.inMilliseconds / longCloseDuration.inMilliseconds)
+          (_closedElapsed.inMilliseconds / longCloseDuration.inMilliseconds)
               .clamp(0.0, 1.0);
       return EyeGestureUpdate(
         gesture: null,
         holdProgress: progress,
-        closedDuration: elapsed,
+        closedDuration: _closedElapsed,
         isCurrentlyClosed: true,
         waitingForReopen: false,
       );
     }
 
     // EyeState.open or EyeState.unknown
-    _pendingClosedSince = null;
-    _consecutiveClosedFrames = 0;
-    _consecutiveOpenFrames++;
+    if (!_holdConfirmed && !_waitingForReopen) {
+      _closedElapsed = Duration.zero;
+      _lastClosedSampleAt = null;
+      _openSince = null;
+      return const EyeGestureUpdate(
+        gesture: null,
+        holdProgress: 0.0,
+        closedDuration: Duration.zero,
+        isCurrentlyClosed: false,
+        waitingForReopen: false,
+      );
+    }
 
-    if (_consecutiveOpenFrames < openConfirmFrames) {
+    _openSince ??= now;
+    final openElapsed = now.difference(_openSince!);
+
+    if (openElapsed < openConfirmDuration) {
       if (_waitingForReopen) {
         return EyeGestureUpdate(
           gesture: null,
@@ -134,24 +154,14 @@ class EyeGestureDetector {
           waitingForReopen: true,
         );
       }
-      if (_closedSince != null) {
-        final elapsed = (_lastClosedAt ?? now).difference(_closedSince!);
-        final progress =
-            (elapsed.inMilliseconds / longCloseDuration.inMilliseconds)
-                .clamp(0.0, 1.0);
-        return EyeGestureUpdate(
-          gesture: null,
-          holdProgress: progress,
-          closedDuration: elapsed,
-          isCurrentlyClosed: true,
-          waitingForReopen: false,
-        );
-      }
-      return const EyeGestureUpdate(
+      final progress =
+          (_closedElapsed.inMilliseconds / longCloseDuration.inMilliseconds)
+              .clamp(0.0, 1.0);
+      return EyeGestureUpdate(
         gesture: null,
-        holdProgress: 0.0,
-        closedDuration: Duration.zero,
-        isCurrentlyClosed: false,
+        holdProgress: progress,
+        closedDuration: _closedElapsed,
+        isCurrentlyClosed: true,
         waitingForReopen: false,
       );
     }
@@ -159,8 +169,10 @@ class EyeGestureDetector {
     // Confirmed open.
     if (_waitingForReopen) {
       _waitingForReopen = false;
-      _closedSince = null;
-      _lastClosedAt = null;
+      _closedElapsed = Duration.zero;
+      _holdConfirmed = false;
+      _lastClosedSampleAt = null;
+      _openSince = null;
       return const EyeGestureUpdate(
         gesture: null,
         holdProgress: 0.0,
@@ -170,23 +182,15 @@ class EyeGestureDetector {
       );
     }
 
-    if (_closedSince != null) {
-      final elapsed = (_lastClosedAt ?? now).difference(_closedSince!);
-      _closedSince = null;
-      _lastClosedAt = null;
-      final isShortClose =
-          elapsed >= shortCloseMin && elapsed <= shortCloseMax;
-      return EyeGestureUpdate(
-        gesture: isShortClose ? EyeGesture.shortClose : null,
-        holdProgress: 0.0,
-        closedDuration: Duration.zero,
-        isCurrentlyClosed: false,
-        waitingForReopen: false,
-      );
-    }
+    final totalClosed = _closedElapsed;
+    _closedElapsed = Duration.zero;
+    _holdConfirmed = false;
+    _lastClosedSampleAt = null;
+    _openSince = null;
 
-    return const EyeGestureUpdate(
-      gesture: null,
+    final isShortClose = totalClosed >= shortCloseMin;
+    return EyeGestureUpdate(
+      gesture: isShortClose ? EyeGesture.shortClose : null,
       holdProgress: 0.0,
       closedDuration: Duration.zero,
       isCurrentlyClosed: false,

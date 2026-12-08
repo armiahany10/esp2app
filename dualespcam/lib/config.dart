@@ -17,12 +17,12 @@ class AppConfig {
 
   static const Duration longCloseDuration = Duration(milliseconds: 3000);
   static const Duration shortCloseMinDuration = Duration(milliseconds: 800);
-  static const Duration shortCloseMaxDuration = Duration(milliseconds: 2950);
-  static const int closedConfirmFrames = 2;
-  static const int openConfirmFrames = 2;
+  static const Duration closedConfirmDuration = Duration(milliseconds: 150);
+  static const Duration openConfirmDuration = Duration(milliseconds: 350);
+  static const Duration maxGestureFrameStep = Duration(milliseconds: 350);
 
   static const Duration eyeInferenceInterval = Duration(milliseconds: 90);
-  static const Duration eyeFrameStaleTimeout = Duration(milliseconds: 700);
+  static const Duration eyeFrameStaleTimeout = Duration(milliseconds: 2000);
   static const Duration discoveryRetryInterval = Duration(seconds: 6);
   static const double probOpenEmaAlpha = 0.65;
 

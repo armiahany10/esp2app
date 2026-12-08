@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../config.dart';
@@ -47,10 +49,22 @@ class OcrService {
       ),
     );
 
-    final streamedResponse =
-        await request.send().timeout(const Duration(seconds: 25));
-    final response = await http.Response.fromStream(streamedResponse)
-        .timeout(const Duration(seconds: 25));
+    final http.StreamedResponse streamedResponse;
+    final http.Response response;
+    try {
+      streamedResponse =
+          await request.send().timeout(const Duration(seconds: 25));
+      response = await http.Response.fromStream(streamedResponse)
+          .timeout(const Duration(seconds: 25));
+    } on SocketException {
+      throw const OcrException(
+        'No internet connection — enable mobile data for OCR.',
+      );
+    } on TimeoutException {
+      throw const OcrException(
+        'OCR timed out — check your internet connection and try again.',
+      );
+    }
 
     if (response.statusCode != 200) {
       throw OcrException('OCR server error (HTTP ${response.statusCode}).');
