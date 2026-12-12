@@ -15,6 +15,7 @@ import '../services/eye_detector.dart';
 import '../services/mjpeg_stream.dart';
 import '../services/ocr_service.dart';
 import '../services/tts_service.dart';
+import '../services/usb_camera_source.dart';
 
 enum ReaderPhase { live, processing, reading }
 
@@ -26,6 +27,7 @@ class ReaderController extends ChangeNotifier {
   final EyeDetector eyeDetector = EyeDetector();
   final OcrService _ocrService = OcrService();
   final TtsService _ttsService = TtsService();
+  final UsbCameraSource _usb = UsbCameraSource();
   final EyeGestureDetector _gestureDetector = EyeGestureDetector(
     longCloseDuration: AppConfig.longCloseDuration,
     shortCloseMin: AppConfig.shortCloseMinDuration,
@@ -41,6 +43,7 @@ class ReaderController extends ChangeNotifier {
   String? eyeIp;
   String? docIp;
   bool isDiscovering = false;
+  bool useUsbDoc = false; // true = document camera is the USB webcam
 
   Uint8List? eyeFrame;
   Uint8List? docFrame;
@@ -67,6 +70,8 @@ class ReaderController extends ChangeNotifier {
   Timer? _eyeInferenceTimer;
   Timer? _catchupTimer;
   Timer? _discoveryRetryTimer;
+  Timer? _usbTimer;
+  Uint8List? _lastUsbFrame;
   bool _inferenceBusy = false;
   int _lastProcessedEyeSeq = -1;
   int _eyeGeneration = 0;
@@ -171,7 +176,8 @@ class ReaderController extends ChangeNotifier {
         eyeStream.start(AppConfig.streamUrl(eyeIp!));
       }
 
-      if (docIp != null &&
+      if (!useUsbDoc &&
+          docIp != null &&
           phase == ReaderPhase.live &&
           (prevDocIp != docIp ||
               docStream.status == StreamConnectionStatus.stopped)) {
@@ -335,7 +341,9 @@ class ReaderController extends ChangeNotifier {
   Future<void> startReading() async {
     if (_disposed || phase != ReaderPhase.live) return;
 
-    final capturedFrame = docStream.lastFrame ?? docFrame;
+    final capturedFrame = useUsbDoc
+        ? (_usb.grabJpeg() ?? _lastUsbFrame ?? docFrame)
+        : (docStream.lastFrame ?? docFrame);
     if (capturedFrame == null) {
       errorMessage = 'No document frame available yet. Check the doc camera.';
       notifyListeners();
@@ -348,7 +356,7 @@ class ReaderController extends ChangeNotifier {
         ? 'Enhancing & reading page...'
         : 'Reading page with OCR...';
     docFrame = capturedFrame;
-    docStream.stop();
+    _stopDocSource();
     phase = ReaderPhase.processing;
     _resetGestureState();
     final sessionId = ++_readingSessionId;
@@ -382,9 +390,7 @@ class ReaderController extends ChangeNotifier {
         _resetGestureState(
           requireReopen: lastEyeDetection.state == EyeState.closed,
         );
-        if (docIp != null) {
-          docStream.start(AppConfig.streamUrl(docIp!));
-        }
+        _startDocSource();
         notifyListeners();
 
         await _ttsService.configure(
@@ -427,9 +433,7 @@ class ReaderController extends ChangeNotifier {
       _resetGestureState(
         requireReopen: lastEyeDetection.state == EyeState.closed,
       );
-      if (docIp != null) {
-        docStream.start(AppConfig.streamUrl(docIp!));
-      }
+      _startDocSource();
       notifyListeners();
     }
   }
@@ -528,9 +532,7 @@ class ReaderController extends ChangeNotifier {
       requireReopen: lastEyeDetection.state == EyeState.closed,
     );
 
-    if (docIp != null) {
-      docStream.start(AppConfig.streamUrl(docIp!));
-    }
+    _startDocSource();
     notifyListeners();
   }
 
@@ -580,6 +582,81 @@ class ReaderController extends ChangeNotifier {
     }
   }
 
+  void _startDocSource() {
+    if (useUsbDoc) {
+      _startUsbTimer();
+    } else if (docIp != null) {
+      docStream.start(AppConfig.streamUrl(docIp!));
+    }
+  }
+
+  void _stopDocSource() {
+    docStream.stop();
+    _stopUsbTimer();
+  }
+
+  void _startUsbTimer() {
+    _usbTimer?.cancel();
+    _usbTimer = Timer.periodic(
+      const Duration(milliseconds: 200),
+      (_) => _usbTick(),
+    );
+  }
+
+  void _stopUsbTimer() {
+    _usbTimer?.cancel();
+    _usbTimer = null;
+  }
+
+  void _usbTick() {
+    if (_disposed || phase != ReaderPhase.live || !useUsbDoc) return;
+    final jpeg = _usb.grabJpeg();
+    if (jpeg == null) return;
+    _lastUsbFrame = jpeg;
+    docFrame = jpeg;
+    docStatus = StreamConnectionStatus.streaming;
+    notifyListeners();
+  }
+
+  /// Switches the document camera between the Wi-Fi ESP32 and a USB webcam.
+  Future<void> toggleUsbDoc() async {
+    if (_disposed || phase != ReaderPhase.live) return;
+
+    if (!useUsbDoc) {
+      try {
+        final ok = await _usb.start();
+        if (!ok) {
+          errorMessage =
+              'No USB camera found. Plug it in with an OTG adapter and try again.';
+          notifyListeners();
+          return;
+        }
+      } catch (e) {
+        errorMessage = 'USB camera error: $e';
+        notifyListeners();
+        return;
+      }
+      useUsbDoc = true;
+      errorMessage = null;
+      docStream.stop();
+      docFrame = null;
+      _startUsbTimer();
+    } else {
+      useUsbDoc = false;
+      _stopUsbTimer();
+      await _usb.stop();
+      _lastUsbFrame = null;
+      docFrame = null;
+      docStatus = StreamConnectionStatus.stopped;
+      if (docIp != null) {
+        docStream.start(AppConfig.streamUrl(docIp!));
+      } else {
+        unawaited(discoverAndConnect());
+      }
+    }
+    notifyListeners();
+  }
+
   void clearError() {
     errorMessage = null;
     notifyListeners();
@@ -592,6 +669,8 @@ class ReaderController extends ChangeNotifier {
     _eyeInferenceTimer?.cancel();
     _catchupTimer?.cancel();
     _discoveryRetryTimer?.cancel();
+    _usbTimer?.cancel();
+    unawaited(_usb.stop());
     for (final sub in _subscriptions) {
       sub.cancel();
     }
