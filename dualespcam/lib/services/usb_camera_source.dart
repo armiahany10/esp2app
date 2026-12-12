@@ -1,26 +1,44 @@
 import 'dart:typed_data';
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
 
+/// Reads JPEG frames from a USB (UVC) webcam plugged into the phone via OTG.
 class UsbCameraSource {
   bool _running = false;
+  int? _textureId;
+
   bool get isRunning => _running;
 
   Future<bool> start() async {
     if (_running) return true;
+
     final devices = await uvcCamera.listUsbDevices();
     if (devices.isEmpty) return false;
 
-    // بيطلب إذن USB من المستخدم أول مرة
+    // Android asks the user for USB permission the first time.
     await uvcCamera.openUsbDevice(devices.first.deviceId);
 
+    final textureId = await uvcCamera.createPreviewTexture();
     final result = await uvcCamera.startPreviewAuto(
       preference: UvcAutoPreviewPreference.quality,
     );
-    _running = result.success;
-    return _running;
+    if (!result.success) {
+      await uvcCamera.disposePreviewTexture(textureId);
+      await uvcCamera.closeUsbDevice();
+      return false;
+    }
+
+    await uvcCamera.attachPreviewTexture(
+      textureId,
+      width: result.mode!.width,
+      height: result.mode!.height,
+    );
+
+    _textureId = textureId;
+    _running = true;
+    return true;
   }
 
-  /// بترجّع صورة JPEG، نفس نوع الصورة اللي بتجيلك من الـ ESP32
+  /// Returns the latest frame as a JPEG, or null if none is available yet.
   Uint8List? grabJpeg() {
     if (!_running) return null;
     return uvcCamera.takePicture(quality: 90)?.jpegBytes;
@@ -28,8 +46,13 @@ class UsbCameraSource {
 
   Future<void> stop() async {
     if (!_running) return;
-    await uvcCamera.stopPreview();
-    await uvcCamera.closeUsbDevice();
     _running = false;
+    try {
+      await uvcCamera.stopPreview();
+      final id = _textureId;
+      if (id != null) await uvcCamera.disposePreviewTexture(id);
+      await uvcCamera.closeUsbDevice();
+    } catch (_) {}
+    _textureId = null;
   }
 }
