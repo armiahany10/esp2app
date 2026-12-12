@@ -69,6 +69,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             title: const Text('Eye Reader'),
             actions: [
               IconButton(
+                onPressed: _controller.toggleUsbDoc,
+                icon: Icon(
+                  _controller.useUsbDoc ? Icons.usb : Icons.usb_off,
+                ),
+                tooltip: _controller.useUsbDoc
+                    ? 'Doc camera: USB (tap for Wi-Fi)'
+                    : 'Doc camera: Wi-Fi (tap for USB)',
+              ),
+              IconButton(
                 onPressed: _controller.openHotspotSettings,
                 icon: const Icon(Icons.wifi_tethering),
                 tooltip: 'Hotspot Settings',
@@ -122,7 +131,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           title: 'Doc Cam',
                           frame: _controller.docFrame,
                           status: _controller.docStatus,
-                          ip: _controller.docIp,
+                          ip: _controller.useUsbDoc ? 'USB' : _controller.docIp,
                           frozen: !isLive,
                           isLoading: isProcessing,
                           loadingLabel: _controller.statusBanner ?? 'Running OCR...',
@@ -264,10 +273,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const SizedBox(width: 8),
           _statusChip(
             context,
-            label: _controller.docIp != null
-                ? 'Doc ${_controller.docIp}'
-                : 'Doc: searching',
-            ok: docOnline && _controller.docIp != null,
+            label: _controller.useUsbDoc
+                ? 'Doc USB'
+                : (_controller.docIp != null
+                    ? 'Doc ${_controller.docIp}'
+                    : 'Doc: searching'),
+            ok: _controller.useUsbDoc
+                ? _controller.docStatus == StreamConnectionStatus.streaming
+                : (docOnline && _controller.docIp != null),
             icon: Icons.document_scanner_outlined,
           ),
           const SizedBox(width: 8),
